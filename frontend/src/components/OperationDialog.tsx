@@ -291,6 +291,17 @@ export function OperationDialog({
                 {preview.split_required ? <span className="badge orange">将拆分出新素材组</span> : null}
               </div>
 
+              {preview && typeof preview.summary === "object" && preview.summary !== null ? (
+                <div className="notice small" data-testid="op-summary">
+                  {Object.entries(preview.summary as Record<string, unknown>)
+                    .filter(([, value]) => value !== null && value !== "" && value !== undefined)
+                    .map(([key, value]) => (
+                      <div key={key}>
+                        {key}：{Array.isArray(value) ? (value.length ? value.join("、") : "无") : String(value)}
+                      </div>
+                    ))}
+                </div>
+              ) : null}
               <div className="op-section">
                 <span className="op-label">受影响 ASIN</span>
                 <div className="op-asins" data-testid="op-affected-asins">

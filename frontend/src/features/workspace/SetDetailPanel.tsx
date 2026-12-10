@@ -260,6 +260,11 @@ export function SetDetailPanel({
     else if (commit.operation === "asset_set.replace") message = "组内图片已替换";
     else if (commit.operation === "asset_set.remove_items") message = "图片已移出素材组";
     else if (commit.operation === "asset_set.reorder") message = "顺序已保存";
+    else if (commit.operation === "image_set.delete") {
+      toast.push("素材组已删除，组内图片仍保留在素材库");
+      onClose();
+      return;
+    }
     else if (commit.operation.startsWith("asin.")) message = "ASIN 关联已更新";
     toast.push(message);
     setOp(null);
@@ -408,6 +413,14 @@ export function SetDetailPanel({
           </button>
           <button type="button" className="btn" onClick={onOpenLayout} data-testid="detail-layout">
             布局设置
+          </button>
+          <button
+            type="button"
+            className="btn danger"
+            onClick={() => openOp("删除素材组", "image_set.delete", { set_id: detail.id }, "确认删除")}
+            data-testid="delete-set"
+          >
+            删除素材组
           </button>
           <button type="button" className="btn" onClick={onClose} data-testid="close-detail">
             关闭

@@ -755,3 +755,25 @@ npm run test:e2e -- workspace.spec.ts → 3 passed（22.4s）
 E2E：npm run test:e2e -- workspace.spec.ts → 3 passed
 ruff：All checks passed
 ```
+
+## 28. 素材组删除（v0.3.1）
+
+### 28.1 实现
+
+- 新增操作 `image_set.delete`（走通用 preview/commit）：
+  - 预览返回将被清理的内容：`scene_name`、`sku_code`、`item_count`、`module_count`、`asins`；
+  - 提交在**单事务**内删除组内引用（含已软删行）、A+ 模块、ASIN 关联，最后删组本身；
+  - **素材不受影响**，仍留在素材库；审计记录完整快照（组、场景、SKU、条目、模块、ASIN）。
+- 前端：详情头部新增「删除素材组」（danger），经 `OperationDialog` 二次确认；
+  `OperationDialog` 新增 `summary` 区块，删除前可见条目/模块/ASIN 数量；提交后关闭详情并提示
+  「素材组已删除，组内图片仍保留在素材库」。
+
+### 28.2 实测
+
+```
+后端：uv run --frozen pytest -q → 190 passed, 0 failed
+      新增 test_delete_image_set.py（2 个用例）
+前端：npm run test → 34 passed；npm run build → ✓ built
+E2E：npm run test:e2e -- workspace.spec.ts → 3 passed
+ruff：All checks passed
+```

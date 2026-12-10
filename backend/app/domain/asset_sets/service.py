@@ -1657,6 +1657,7 @@ def register_operations() -> None:
         register_operation(f"asin.{action}", preview_fn, apply_fn)
     register_operation("asset.set_status", preview_asset_status, apply_asset_status)
     register_operation("asset_set.attach_batch", preview_attach_batch, apply_attach_batch)
+    register_operation("image_set.delete", preview_delete_set, apply_delete_set)
 
 
 def unregister_operations_for_tests() -> None:  # pragma: no cover
@@ -1978,3 +1979,93 @@ def apply_attach_batch(session: Session, payload: dict[str, Any], preconditions:
 def _next_scene_order(session: Session, sku_id: str) -> int:
     value = session.execute(select(func.max(Scene.sort_order)).where(Scene.sku_id == sku_id)).scalar()
     return int(value or 0) + 1
+
+
+# ---------------------------------------------------------------- 删除素材组
+
+
+def preview_delete_set(session: Session, payload: dict[str, Any], actor: str) -> dict[str, Any]:
+    """删除素材组：硬删组本身与组内引用/模块/ASIN 关联，素材留在素材库。"""
+    set_id = payload.get("set_id")
+    conflicts: list[dict[str, Any]] = []
+    if not set_id:
+        raise BadRequest("BAD_REQUEST", "set_id 必填")
+    image_set = session.get(ImageSet, set_id)
+    summary: dict[str, Any] = {"set_id": set_id, "exists": image_set is not None}
+    asins: list[str] = []
+    if image_set is None:
+        conflicts.append({"code": "SET_NOT_FOUND", "message": "素材组不存在", "set_id": set_id})
+    else:
+        scene = session.get(Scene, image_set.scene_id)
+        product = session.get(Product, scene.sku_id) if scene else None
+        items = _active_items(session, image_set.id)
+        modules = _active_modules(session, image_set.id)
+        asins = _scene_asins(session, image_set.id)
+        summary.update(
+            {
+                "scene_name": scene.name if scene else "",
+                "sku_code": product.sku_code if product else "",
+                "product_name": product.product_name if product else "",
+                "item_count": len(items),
+                "module_count": len(modules),
+                "asins": asins,
+            }
+        )
+    return {
+        "can_apply": not conflicts,
+        "changes": 1,
+        "affected_asins": asins,
+        "other_asins_unchanged": [],
+        "conflicts": conflicts,
+        "summary": summary,
+        "_preconditions": {},
+    }
+
+
+def apply_delete_set(session: Session, payload: dict[str, Any], preconditions: dict[str, Any], actor: str) -> dict[str, Any]:
+    set_id = payload["set_id"]
+    image_set = session.get(ImageSet, set_id)
+    if image_set is None:
+        raise NotFound("SET_NOT_FOUND", "素材组不存在", set_id=set_id)
+    scene = session.get(Scene, image_set.scene_id)
+    product = session.get(Product, scene.sku_id) if scene else None
+    items = _active_items(session, image_set.id)
+    modules = _active_modules(session, image_set.id)
+    asins = _scene_asins(session, image_set.id)
+    snapshot = {
+        "set_id": image_set.id,
+        "scene_id": image_set.scene_id,
+        "optional_label": image_set.optional_label,
+        "sku_code": product.sku_code if product else "",
+        "scene_name": scene.name if scene else "",
+        "asins": asins,
+        "items": [{"id": item.id, "asset_id": item.asset_id, "type": item.type} for item in items],
+        "modules": [{"id": module.id, "title": module.title} for module in modules],
+    }
+    item_ids = session.execute(
+        select(ImageSetItem.id).where(ImageSetItem.image_set_id == image_set.id)
+    ).scalars().all()
+    session.query(TrashEntry).filter(
+        TrashEntry.entity_type == "item", TrashEntry.entity_id.in_(item_ids)
+    ).delete(synchronize_session=False) if item_ids else None
+    session.query(ImageSetItem).filter(ImageSetItem.image_set_id == image_set.id).delete(
+        synchronize_session=False
+    )
+    session.query(ApModule).filter(ApModule.image_set_id == image_set.id).delete(
+        synchronize_session=False
+    )
+    session.query(ImageSetAsin).filter(ImageSetAsin.image_set_id == image_set.id).delete(
+        synchronize_session=False
+    )
+    session.delete(image_set)
+    session.flush()
+    audit(
+        session,
+        actor=actor,
+        channel="web",
+        operation="image_set.delete",
+        target={"set_id": set_id},
+        change={"deleted": snapshot},
+    )
+    session.flush()
+    return {"set_id": set_id, "deleted": True, "items": len(item_ids), "modules": len(modules), "asins": asins}
