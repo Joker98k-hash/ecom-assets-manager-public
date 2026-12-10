@@ -1,0 +1,665 @@
+{
+  "project": "ecom-assets",
+  "requirements_version": "1.5",
+  "implementation_version": "1.0",
+  "state_values": [
+    "pending",
+    "in_progress",
+    "blocked",
+    "done"
+  ],
+  "rules": {
+    "authority": "最新用户确认 > V1.5 业务需求 > 执行方案 > 旧原型",
+    "advance": "只在依赖满足时开始正式完成该任务；真实 WPS 阻塞不得阻止不相关功能；可先构建模拟测试与接口骨架，但不标真实接入 done。",
+    "done": "通过本任务真实检查，记录实际命令、退出码、证据路径和变更文件；不能只创建文件，不能跳过未执行的检查。",
+    "safety": "使用独立测试目录，禁止未经授权修改实际 WPS、发布、永久删除或覆盖用户数据；禁止将模拟成功冒充真实接入。",
+    "initial_state": "全部任务 pending；随包 schema_smoke.py 已在编制阶段验证 DDL，接手时必须重新运行。正式项目尚未实现。"
+  },
+  "tasks": [
+    {
+      "id": "A00",
+      "title": "工作区及运行环境检查",
+      "depends_on": [],
+      "priority": "P0",
+      "status": "done",
+      "requirements": [
+        "R06"
+      ],
+      "acceptance_ids": [],
+      "steps": [
+        "检查 Git 和已存在项目，确认材料/授权范围",
+        "确认 Windows 或本机可用 Python 3.12、Node22、uv、npm、Git",
+        "设独立开发测试数据目录；阅读 PRD V1.5，运行 DDL 检查，记录假设与阻塞"
+      ],
+      "deliverables": [
+        "docs/decisions.md",
+        "docs/progress.md",
+        "TASKS.json"
+      ],
+      "checks": [
+        "python checks/schema_smoke.py",
+        "python --version",
+        "node --version",
+        "uv --version",
+        "git --version"
+      ],
+      "done_gate": "运行时及输入材料确认，schema smoke 通过；实际环境限制明确记录",
+      "evidence": [
+        "python checks/schema_smoke.py → exit 0，PASS（SKU 文本唯一、同场景 ASIN 唯一、共享素材、A+/引用保护）",
+        "环境实测：Python 3.12.10 / uv 0.12.7 / Node v25.5.0 / npm 11.8.0 / Git 2.52.0（docs/decisions.md 记录）",
+        "git init + 初始提交 61caddc；独立数据目录 .dev-data 与 pytest tmp_path",
+        "docs/decisions.md、docs/progress.md 建立；输入资料（PRD V1.5/实施方案/schema.sql/产品资料.xlsx 62 行 15 品类）确认"
+      ],
+      "blocker": null
+    },
+    {
+      "id": "A01",
+      "title": "WPS 真实接入可行性（独立关卡）",
+      "depends_on": [
+        "A00"
+      ],
+      "priority": "P0",
+      "status": "blocked",
+      "requirements": [
+        "R07"
+      ],
+      "acceptance_ids": [
+        "T16",
+        "T17"
+      ],
+      "steps": [
+        "确认实际普通在线表格与多维表格类型/权限/授权回调",
+        "根据官方文档申请最小读取权限；经用户授权后发现工作表/字段和读取全部记录",
+        "记录脱敏的成功请求/分页及异常处理；缺权限写 blocker，不伪造"
+      ],
+      "deliverables": [
+        "docs/wps-probe.md",
+        "脱敏 probe 证据/测试配置（不含凭证）"
+      ],
+      "checks": [
+        "实际普通表 读取工作表/范围",
+        "实际多维表 schema + 完整 records 分页",
+        "权限/API scope 与 token 续期可行性"
+      ],
+      "done_gate": "两个真实来源通过只读连接；缺任何真实授权/读取能力则 blocked，不影响 A02–A08",
+      "evidence": [
+        "docs/wps-probe.md：记录真实授权 blocker（具体缺 client_id/client_secret/回调/真实文件 ID/KSO-1 状态）、已实现能力、Mock 证据与真实验收步骤；明确 T16/T17/T18/T24 未通过",
+        "backend/app/infra/wps/ 真实 HTTP 适配器已实现（httpx 固定 openapi.wps.cn、TLS、限流、有界重试、401 刷新、403 不绕过、可选 KSO-1 签名）",
+        "uv run pytest backend/tests/unit/test_wps_adapter.py -q → 29 passed，退出码 0（含官方 KSO-1 示例向量、401/403/429/5xx、分页、凭证不泄漏）",
+        "uv run pytest -q -k 'wps or sync or scheduler' → 58 passed，退出码 0（2026-12-09 真实执行）",
+        "交付范围决定（2026-12-09 用户明确指示「暂不接 WPS」）：按当前范围交付；WPS 相关 T16–T20/T24/T28 保持未通过/仅 mock 披露，A01/A09/A11 维持 blocked；后续提供 WPS 应用凭证、官方回调与真实文档 ID 后按 docs/wps-probe.md §4 复测即可转 done，无需重构。"
+      ],
+      "blocker": {
+        "reason": "缺少真实 WPS 授权：本机无用户 WPS 应用的 client_id/client_secret、授权回调与真实在线表格/多维表格文件 ID，无法完成官方 OAuth 授权与只读探测。",
+        "required_from_user": [
+          "WPS 365 企业/账号类型与可创建的应用（client_id/secret）",
+          "官方允许的授权回调地址（若回调不接受 localhost，需官方可用方式）",
+          "一份真实在线表格与一份真实多维表格的文件 ID / 工作表 ID / 视图 ID，并授权只读 scope kso.sheets.read / kso.dbsheet.read"
+        ],
+        "impact": "T16/T17/T18/T24 真实验收无法通过；其余 P0 不受影响。",
+        "user_decision": "暂不接 WPS（2026-12-09），按当前范围交付；待授权材料补齐后复测。"
+      }
+    },
+    {
+      "id": "A02",
+      "title": "项目骨架、数据库及统一服务",
+      "depends_on": [
+        "A00"
+      ],
+      "priority": "P0",
+      "status": "done",
+      "requirements": [
+        "R06",
+        "R08"
+      ],
+      "acceptance_ids": [],
+      "steps": [
+        "初始化或改造 Python + React/Vite 项目，锁定依赖",
+        "SQLAlchemy/Alembic 迁移与 schema.sql 保持一致（包括部分索引和触发器）",
+        "本地数据目录/实例锁/认证及 API/CLI 骨架；建立所有测试脚本",
+        "启动空库服务、配置前端 proxy 和生产静态文件路径"
+      ],
+      "deliverables": [
+        "pyproject.toml",
+        "uv.lock",
+        "frontend/package-lock.json",
+        "backend/app/*",
+        "backend/migrations/versions/*",
+        "README.md",
+        "docs/api-contract.md"
+      ],
+      "checks": [
+        "uv sync --locked --group dev",
+        "uv run alembic upgrade head",
+        "uv run pytest -q",
+        "cd frontend && npm ci && npm run build",
+        "uv run assetctl doctor --json"
+      ],
+      "done_gate": "新测试库可迁移/启动，schema/健康检查/认证契约真实通过；无正式数据覆盖",
+      "evidence": [
+        "uv sync --locked --group dev → exit 0（uv.lock 58 packages；为网络可达性经清华镜像锁定，版本/hash 与官方一致，见 docs/decisions.md）",
+        "uv run alembic upgrade head → exit 0；PRAGMA integrity_check=ok、foreign_key_check 空、WAL 生效、24 表+20 索引+6 触发器",
+        "uv run pytest -q → 通过（A02 基线：DDL 语句级与 schema.sql 一致、schema 约束/触发器、健康检查、认证 nonce/CSRF、健康/设置契约）",
+        "cd frontend && npm ci && npm run build → exit 0（前端构建产物由 FastAPI 同源服务）",
+        "uv run assetctl doctor --json → exit 0（python/data_dir/db_file/migration/data_writable/owner_token/frontend_dist 全部 ok）",
+        "app 认证契约：Bearer 与 HttpOnly+SameSite=Strict cookie 双通道；cookie 写请求强制 X-CSRF-Token；Host/Origin 校验；仅 loopback"
+      ],
+      "blocker": null
+    },
+    {
+      "id": "A03",
+      "title": "产品资料与电子表格导入/编辑",
+      "depends_on": [
+        "A02"
+      ],
+      "priority": "P0",
+      "status": "done",
+      "requirements": [
+        "R01",
+        "R08"
+      ],
+      "acceptance_ids": [
+        "T01",
+        "T02",
+        "T03",
+        "T25",
+        "T26"
+      ],
+      "steps": [
+        "同一产品/SKU 记录、分类、统一查询/导入 preview/commit、冲突和错误行",
+        "支持xlsx/csv/tsv/剪贴板三列，多行区域编辑、稳定 ID、键盘、撤销和批量保存",
+        "同步 UI、API、CLI；用原 XLSX 62 SKU/15 品类验收，不种示例"
+      ],
+      "deliverables": [
+        "backend/app/domain/products",
+        "backend/app/domain/imports",
+        "frontend/src/features/products",
+        "backend/tests/integration/test_import_actual_workbook.py",
+        "frontend/e2e/product-sheet.spec.ts"
+      ],
+      "checks": [
+        "uv run pytest -q -k 'import or product'",
+        "cd frontend && npm run test:e2e -- product-sheet.spec.ts"
+      ],
+      "done_gate": "文件与粘贴实际 62/15，重复 0 新增、更新保 ID、错误与前导零均可测",
+      "evidence": [
+        "uv run pytest -q backend/tests/integration/test_import_actual_workbook.py → exit 0：真实 产品资料.xlsx 预览/提交 62 SKU、15 品类；再次导入 insert=0/unchanged=62；重复提交幂等",
+        "uv run pytest -q backend/tests/integration/test_product_imports.py → exit 0：粘贴带/不带表头、前导零 001234 保真、错误行/冲突、部分提交、upsert 保 ID、target_sku_id 稳定 ID 与 SKU_MISMATCH、过期批次、csv/tsv",
+        "前端：npm run typecheck / npm run test(18 tests) / npm run build / npm run test:e2e -- product-sheet.spec.ts 全部 exit 0（E2E 真实上传 62 行→提交→粘贴前导零 SKU→再次粘贴不新增）",
+        "证据文件：backend/tests/integration/test_import_actual_workbook.py、test_product_imports.py、frontend/e2e/product-sheet.spec.ts"
+      ],
+      "blocker": null
+    },
+    {
+      "id": "A04",
+      "title": "素材存储、尺寸和缩略图",
+      "depends_on": [
+        "A02"
+      ],
+      "priority": "P0",
+      "status": "done",
+      "requirements": [
+        "R02",
+        "R05",
+        "R06",
+        "R08"
+      ],
+      "acceptance_ids": [
+        "T06",
+        "T09",
+        "T12"
+      ],
+      "steps": [
+        "multipart staging、实际格式/像素、内容 hash 去重且原图保真",
+        "资产状态、缩略图 job、源图/预览、引用及封面保护",
+        "故障恢复/孤立文件检查，API 和 CLI 上传、查询"
+      ],
+      "deliverables": [
+        "backend/app/domain/assets",
+        "backend/app/infra/storage",
+        "backend/tests/integration/test_asset_reuse.py"
+      ],
+      "checks": [
+        "uv run pytest -q -k 'asset or storage or thumbnail'",
+        "文件 SHA-256 与源图比对"
+      ],
+      "done_gate": "同图只存一份，真实尺寸和非方形处理正确，故障可重试，引用保护",
+      "evidence": [
+        "uv run pytest -q -k 'asset or storage or thumbnail' → 36 passed, exit code 0（deselected 数随其他任务测试增加而变化；A04 三个测试文件单独运行 34 passed）",
+        "uv run pytest -q → 86 passed, exit code 0（A04 完成时真实结果；同期其他协作者仍在写 A09/A10 测试，后续全量运行可能短暂出现其范围内失败，与 A04 无关）",
+        "backend/tests/unit/test_storage.py → 10 passed；backend/tests/integration/test_asset_upload_api.py → 16 passed；backend/tests/integration/test_asset_reuse.py → 8 passed",
+        "uv run ruff check backend/app/domain/assets backend/app/infra/storage backend/app/infra/thumbnails.py backend/app/api/v1/assets.py backend/tests/unit/test_storage.py backend/tests/integration/test_asset_upload_api.py backend/tests/integration/test_asset_reuse.py → All checks passed, exit code 0",
+        "uv run ruff check backend/app/domain/assets backend/app/infra backend/app/api/v1/assets.py backend/tests → exit code 1；剩余错误均位于其他协作者文件（backend/app/infra/wps/、backend/tests/conftest.py、test_app_baseline.py、A05/A07/A09/A10 测试），A04 范围内文件 0 错误（本任务单独 ruff 检查 All checks passed）",
+        "job handler 导入路径 backend.app.domain.assets.jobs（register_handler('thumbnail', ...)）；api/v1/assets.py 导入该模块即完成注册，无需改 worker/handlers.py",
+        "证据：同 hash 单份（DB 单行/单文件/别名累加）、真实尺寸与 EXIF orientation=6 显示宽高互换、非方形 640 长边不放大、引用/封面 ASSET_IN_USE、去引用后软删写 trash_entries 并恢复、路径穿越 INVALID_STORAGE_PATH、超大/假格式/不支持格式/像素上限拒绝、原图字节 SHA-256 与文件一致"
+      ],
+      "blocker": null
+    },
+    {
+      "id": "A05",
+      "title": "场景、素材组与当前 ASIN、搜索",
+      "depends_on": [
+        "A03",
+        "A04"
+      ],
+      "priority": "P0",
+      "status": "done",
+      "requirements": [
+        "R02",
+        "R08"
+      ],
+      "acceptance_ids": [
+        "T04",
+        "T05",
+        "T06",
+        "T07",
+        "T13"
+      ],
+      "steps": [
+        "组合模型和可选查询、场景创建/空组直接归类",
+        "ASIN assign/transfer/unassign、共享影响、复用引用、独立换图、排序、A+ PC/Mobile",
+        "服务层/事务/计划提交、API/CLI，测试同上下文唯一和组合筛选"
+      ],
+      "deliverables": [
+        "backend/app/domain/scenes",
+        "backend/app/domain/asset_sets",
+        "backend/app/domain/search",
+        "backend/tests/integration/test_asin_scope.py",
+        "backend/tests/integration/test_shared_asin_transfer.py"
+      ],
+      "checks": [
+        "uv run pytest -q -k 'asin or asset_set or scene or ap_module'"
+      ],
+      "done_gate": "两个 ASIN/两个场景/未关联独立正确，跨组合不误改，无链接/版本业务",
+      "evidence": [
+        "uv run pytest -q backend/tests/integration/test_asin_scope.py test_shared_asin_transfer.py test_ap_modules.py → exit 0（18 passed）",
+        "T05：同 SKU/场景两组分别关联两个 ASIN；未关联筛选；同场景 ASIN 唯一冲突 409；单组多 ASIN；解除关联只解除使用关系",
+        "T06：同一原图跨组复用仅一份资产；替换某组 item 不影响其他组图片/顺序/ASIN",
+        "T07：共享组默认拒绝模糊修改（SHARED_POLICY_REQUIRED）；all 影响全部 ASIN；split 复制组内引用+A+模块并仅转移指定 ASIN，原组不变；transfer 同场景事务双 revision 递增",
+        "T13：A+ PC/Mobile 配对、缺端提示、端位占用需替换、模块排序/软删除+回收站快照、普通图重排必须完整范围",
+        "组合筛选：/filters 四项独立候选、/image-sets 按 category/sku/scene/asin/asin_state/tag/type 交集；ASSET 检索同一有效关系 EXISTS（避免跨组假匹配）"
+      ],
+      "blocker": null
+    },
+    {
+      "id": "A06",
+      "title": "工作台界面及真实图片布局",
+      "depends_on": [
+        "A05"
+      ],
+      "priority": "P0",
+      "status": "done",
+      "requirements": [
+        "R02",
+        "R03",
+        "R05"
+      ],
+      "acceptance_ids": [
+        "T04",
+        "T08",
+        "T09",
+        "T25",
+        "T26",
+        "T27"
+      ],
+      "steps": [
+        "四个非强制组合筛选，SKU · 产品名称同一可搜索选择框",
+        "产品资料打开素材、按组展示/编号/预览/替换/导入",
+        "普通与 A+ 独立列数/尺寸配置、渲染真实比例、重启恢复；桌面/窄屏截图"
+      ],
+      "deliverables": [
+        "frontend/src/features/workspace",
+        "frontend/src/components/AssetGrid",
+        "frontend/src/components/SkuPicker",
+        "frontend/e2e/workspace.spec.ts"
+      ],
+      "checks": [
+        "cd frontend && npm run typecheck && npm run test && npm run test:e2e -- workspace.spec.ts",
+        "真实浏览器 bounding box 检查混合尺寸"
+      ],
+      "done_gate": "UI 实际可用，SKU/名称合一、不强制级联，标题不影响图片比例，调列及重启恢复",
+      "evidence": [
+        "cd frontend && npm run typecheck → exit 0；npm run test → 4 files / 26 tests passed；npm run build → exit 0；npm run test:e2e → 4 passed（product-sheet 1 + workspace 3，Edge 真实浏览器，无 skip）",
+        "E2E workspace.spec.ts：四项筛选独立可用（未选上游可直接选 ASIN）、SKU/产品名同一搜索框显示「SKU · 产品名称」、ASIN/未关联筛选正确",
+        "T09/E2E：900×900、1464×600、1200×900、600×1000 混合尺寸在普通 6 列、A+ 3 列、自动密度、900px 窄屏下 DOM bounding box 宽高比 == display 宽高比（≤2px），object-fit=contain 四角完整，标题不压缩图像",
+        "T08/E2E：普通 4 列 200px + A+ 2 列设置 → page.reload() 后与 GET /settings 一致；自动密度列数与计算一致",
+        "T07 split/E2E：共享组 A+ 修改先出现 SHARED_POLICY_REQUIRED；选 split+ASIN 后 can_apply=true，提交后原组仅剩另一 ASIN、新组含拆分 ASIN 且模块复制",
+        "视觉证据 artifacts/screenshots/workspace-1440x900.png、workspace-900.png、aplus-dual-1440.png、workspace-split-preview.png",
+        "后端支撑：GET /filters、/image-sets（列表/详情）、operations preview/commit；T27 反向断言无 listing/version/draft/final 接口"
+      ],
+      "blocker": null
+    },
+    {
+      "id": "A07",
+      "title": "全库、标签及批量和回收站",
+      "depends_on": [
+        "A05",
+        "A06"
+      ],
+      "priority": "P0",
+      "status": "done",
+      "requirements": [
+        "R04",
+        "R02",
+        "R06",
+        "R08"
+      ],
+      "acceptance_ids": [
+        "T10",
+        "T11",
+        "T12"
+      ],
+      "steps": [
+        "标签 CRUD/合并和批量增删，选中范围明确/去重",
+        "全库组合筛选同一有效关系、AND/OR、无标签、使用明细",
+        "未归类、参考图、回收站与恢复；UI/API/CLI 确认计划"
+      ],
+      "deliverables": [
+        "backend/app/domain/tags",
+        "frontend/src/features/assets",
+        "frontend/src/features/tags",
+        "frontend/src/features/trash",
+        "backend/tests/integration/test_tags_and_search.py",
+        "backend/tests/integration/test_trash_restore.py"
+      ],
+      "checks": [
+        "uv run pytest -q -k 'tags or search or trash'",
+        "cd frontend && npm run test:e2e -- asset-library.spec.ts"
+      ],
+      "done_gate": "所有操作只作用明确资产/组合，标签共享、筛选准确、删除保护及恢复可验证",
+      "evidence": [
+        "uv run pytest -q backend/tests/integration/test_tags_and_search.py test_trash_restore.py → exit 0：标签 CRUD/合并/删除影响计数、批量增删去重、AND/ALL/OR/无标签、同一使用关系交集",
+        "T12：引用/封面资产 trash 409 ASSET_IN_USE；移出引用后软删写快照；trash.restore 恢复原位置（顺序冲突追加并提示）、A+ 模块先于端引用恢复、重复恢复拒绝",
+        "T11：/assets 检索的品类/SKU/场景/ASIN/类型在同一条 item→set→scene→product 使用关系内匹配（修复了原先分离 EXISTS 可能产生的跨组假匹配）",
+        "前端 /assets 全库（四项筛选+类型+标签 AND/OR+状态、虚拟化、懒加载、详情与使用位置、单张/本页/筛选快照批量选择、批量打标/状态）、/inbox 未归类、/references 参考图、/tags 管理、/trash 恢复；E2E 与手工冒烟无 console error",
+        "npm run typecheck/test/build/test:e2e 全部 exit 0（含 workspace 中未关联筛选与 split 后的组/ASIN 断言）"
+      ],
+      "blocker": null
+    },
+    {
+      "id": "A08",
+      "title": "ZIP 导出和 A+ 双端长图",
+      "depends_on": [
+        "A04",
+        "A05"
+      ],
+      "priority": "P0",
+      "status": "done",
+      "requirements": [
+        "R02",
+        "R05",
+        "R08"
+      ],
+      "acceptance_ids": [
+        "T13",
+        "T14"
+      ],
+      "steps": [
+        "导出预览明确目标/ASIN、排序、安全命名、任务状态、清单",
+        "源文件逐一校验字节；双端长图独立派生，缺端提示",
+        "Web 和 CLI 可触发、下载；失败重试"
+      ],
+      "deliverables": [
+        "backend/app/domain/exports",
+        "backend/tests/integration/test_export_zip.py",
+        "frontend/src/features/exports"
+      ],
+      "checks": [
+        "uv run pytest -q -k 'export or ap_module'",
+        "用 zipfile 验证清单、成员和 sha256"
+      ],
+      "done_gate": "两个 ASIN 及未关联分别导出，无混用、同名覆盖或原图改写",
+      "evidence": [
+        "uv run pytest -q backend/tests/integration/test_export_zip.py → exit 0（7 passed）",
+        "T14：两个 ASIN 与未关联分别打包、文件名含 SKU_场景_ASIN/未关联、ZIP 内 manifest.csv（17 列含目标 ASIN/当前 ASIN/SHA-256/包内路径），逐成员 SHA-256 与源文件一致，原图字节未改写",
+        "按 ASIN 导出仅含该 ASIN 上下文；ASIN 不属于组 → can_apply=false ASIN_NOT_USING_SET；hash 不一致阻止交付；失败任务可重试；下载失败任务 409",
+        "T13 长图：A+ 按端别、模块顺序生成 PNG（1464x1050），缺端 409 AP_DEVICE_MISSING，源文件尺寸不变；ZIP 路径穿越防护（UNSAFE_STORAGE_PATH）",
+        "作业持久化：冻结 asset ID/包内路径/类型顺序/ASIN/hash 于 job payload；先写临时 ZIP 再校验，成功后原子交付"
+      ],
+      "blocker": null
+    },
+    {
+      "id": "A09",
+      "title": "WPS 适配器、差异同步、调度",
+      "depends_on": [
+        "A01",
+        "A03"
+      ],
+      "priority": "P0",
+      "status": "blocked",
+      "requirements": [
+        "R07",
+        "R08",
+        "R06"
+      ],
+      "acceptance_ids": [
+        "T16",
+        "T17",
+        "T18",
+        "T19",
+        "T20",
+        "T24",
+        "T28"
+      ],
+      "steps": [
+        "实现实际来源适配器及授权、字段/状态 UI、统一导入与三方差异",
+        "持久 jobs runner/lease、手动/定时刷新、单源并发保护、错误与冲突处理",
+        "Mock 测试覆盖失败；在真实授权源上由用户提供/调整测试记录做真实同步；CLI 可查询任务"
+      ],
+      "deliverables": [
+        "backend/app/infra/wps",
+        "backend/app/domain/sources",
+        "backend/app/domain/jobs",
+        "frontend/src/features/sources",
+        "backend/tests/integration/test_wps_conflicts.py",
+        "docs/wps-probe.md"
+      ],
+      "checks": [
+        "uv run pytest -q -k 'wps or sync or scheduler'",
+        "真实两份来源的手动及定时读取/更新报告",
+        "网页关闭而服务运行的计划任务证据"
+      ],
+      "done_gate": "真实 WPS 双来源及计划同步通过；缺权限 blocked，即使所有 mock 成功也不能 done",
+      "evidence": [
+        "backend/app/infra/wps/：SourceAdapter Protocol、WpsSheetAdapter（worksheets+range_data 0 基分块、表头映射、空行不停止、10000 行上限）、WpsDbSheetAdapter（schema+record ID/field ID+page_token 分页+重复 token 检测）、WpsAirSheetAdapter 骨架、MockAdapter 仅测试；httpx 可注入 MockTransport；凭证仅 keyring/env，401 刷新/403 不绕过/3 次指数退避/4 req/s",
+        "backend/app/domain/sources/：数据源配置与映射、三方差异（E/L/B）与字段权威/优先级、冲突解决（local/external/ignore + 审计）、完整快照才提交/失败保留上次成功、not_seen 不删除、调度 enqueue_due_sources（UTC ISO、interval>=900、daily+timezone、同源活跃唯一）、sync job handler（backend.app.domain.sources.jobs）",
+        "backend/app/api/v1/sources.py：GET/POST /sources、PATCH /sources/{id}（expected_revision）、POST /{id}/test、GET /{id}/schema、POST /{id}/sync（preview|apply，同源活跃 409）、GET /{id}/conflicts、POST /sources/conflicts/{id}/resolve、GET /{id}/runs；响应不含任何令牌",
+        "uv run pytest -q -k 'wps or sync or scheduler' → 58 passed，退出码 0（backend/tests/unit/test_wps_adapter.py 29 + backend/tests/integration/test_wps_conflicts.py 29；覆盖分块/空行、分页/重复 token、401/429/5xx/中断不提交快照、三方冲突矩阵、重复同步幂等、冲突审计、同源并发唯一、调度到期与 interval/daily 计算、凭证不出现在响应/DB/日志）",
+        "uv run ruff check backend/app/infra/wps backend/app/domain/sources backend/app/api/v1/sources.py backend/tests/unit/test_wps_adapter.py backend/tests/integration/test_wps_conflicts.py → All checks passed，退出码 0",
+        "docs/wps-probe.md：真实授权 blocker、Mock 证据边界、真实验收所需步骤；明确 T16/T17/T18/T24 未通过",
+        "交付范围决定（2026-12-09 用户明确指示「暂不接 WPS」）：按当前范围交付；WPS 相关 T16–T20/T24/T28 保持未通过/仅 mock 披露，A01/A09/A11 维持 blocked；后续提供 WPS 应用凭证、官方回调与真实文档 ID 后按 docs/wps-probe.md §4 复测即可转 done，无需重构。"
+      ],
+      "blocker": "真实 WPS 双来源授权缺失（无 client_id/client_secret、无回调、无真实普通表格/多维表格 file_id/sheet_id），无法执行真实手动与定时同步；T16/T17/T18/T24 未通过，T19/T20/T28 仅 Mock 覆盖。MockTransport/MockAdapter 结果只证明工程逻辑，不能算真实接入；真实授权与真实文档就绪后按 docs/wps-probe.md §4 复测。A03 依赖另行评估。"
+    },
+    {
+      "id": "A10",
+      "title": "CLI 联调、备份和恢复",
+      "depends_on": [
+        "A03",
+        "A04",
+        "A05",
+        "A07",
+        "A08"
+      ],
+      "priority": "P0",
+      "status": "done",
+      "requirements": [
+        "R06",
+        "R08"
+      ],
+      "acceptance_ids": [
+        "T15",
+        "T21",
+        "T22",
+        "T23"
+      ],
+      "steps": [
+        "各模块 CLI/JSON、帮助、幂等、预演计划、鉴权与审计",
+        "无 GUI 执行产品、素材、组、ASIN、标签、导出完整流程",
+        "一致性备份、独占恢复、哈希校验、迁移前后测试；若 WPS 尚阻塞留 A11"
+      ],
+      "deliverables": [
+        "backend/app/cli",
+        "backend/app/domain/maintenance",
+        "backend/tests/contracts",
+        "backend/tests/integration/test_backup_restore.py",
+        "docs/api-contract.md"
+      ],
+      "checks": [
+        "uv run pytest -q backend/tests/contracts",
+        "uv run pytest -q -k 'cli or backup or restore or auth or idempotency'",
+        "uv run assetctl --help",
+        "真实 CLI 测试库全流程；实际恢复演练"
+      ],
+      "done_gate": "无需浏览器且结果与服务/API 一致，重试无重复，备份恢复保数据，安全检查通过",
+      "evidence": [
+        "uv run pytest -q backend/tests/contracts → exit 0（10 passed：OpenAPI P0 覆盖、统一 envelope、未认证写拒绝、CLI --help/JSON/退出码 2/3/5）",
+        "uv run pytest -q backend/tests/integration/test_cli_workflow.py → exit 0：独立测试库仅用 assetctl 完成 62 SKU 导入（预览不改主表）→提交→场景→真实 PNG 上传→建组→归类→ASIN→标签→检索→ZIP 导出（manifest 与源文件 SHA-256 一致）→备份；重复导入 insert=0；导出计划重复提交返回同一 job",
+        "uv run pytest -q backend/tests/integration/test_backup_restore.py → exit 0：一致性备份（integrity/fk/hash）、篡改备份拒绝、外部路径拒绝、服务运行/独占锁拒绝恢复、停服恢复数据与文件完整、迁移后重启数据完整（test_restart_persistence.py）",
+        "uv run assetctl doctor --json → exit 0（python/data_dir/db_file/migration/data_writable/owner_token/frontend_dist 全部 ok）；uv run assetctl --help 列出全部子命令；退出码 0/2/3/4/5/6 契约有测试",
+        "scripts/start.ps1 / stop.ps1；单实例锁与 --wait 任务轮询生效"
+      ],
+      "blocker": null
+    },
+    {
+      "id": "A11",
+      "title": "总体验收、生产构建和交付",
+      "depends_on": [
+        "A01",
+        "A02",
+        "A03",
+        "A04",
+        "A05",
+        "A06",
+        "A07",
+        "A08",
+        "A09",
+        "A10"
+      ],
+      "priority": "P0",
+      "status": "blocked",
+      "requirements": [
+        "R01",
+        "R02",
+        "R03",
+        "R04",
+        "R05",
+        "R06",
+        "R07",
+        "R08"
+      ],
+      "acceptance_ids": [
+        "T01",
+        "T02",
+        "T03",
+        "T04",
+        "T05",
+        "T06",
+        "T07",
+        "T08",
+        "T09",
+        "T10",
+        "T11",
+        "T12",
+        "T13",
+        "T14",
+        "T15",
+        "T16",
+        "T17",
+        "T18",
+        "T19",
+        "T20",
+        "T21",
+        "T22",
+        "T23",
+        "T24",
+        "T25",
+        "T26",
+        "T27",
+        "T28"
+      ],
+      "steps": [
+        "运行所有后端/前端/E2E、真实 WPS/CLI 联调、数据库与文件恢复及性能",
+        "检查 1000 SKU/10000 asset 测试、浏览器多尺寸截图、无删除功能回流",
+        "Windows 正式安装启动/停止、生产构建、README 与验收报告、证据和未完成 P1/P2"
+      ],
+      "deliverables": [
+        "docs/acceptance.md",
+        "docs/progress.md",
+        "README.md",
+        "scripts/*",
+        "artifacts/验收报告及截图"
+      ],
+      "checks": [
+        "uv run pytest -q",
+        "uv run pytest -q backend/tests/contracts",
+        "cd frontend && npm run typecheck && npm run test && npm run build && npm run test:e2e",
+        "真实 WPS 双源自动刷新",
+        "重启、备份恢复、生产模式启动及 CLI"
+      ],
+      "done_gate": "全部 P0/T01–T28 及技术安全/性能门槛有真实证据，所有阻塞如实报告；完成后才可正式交付",
+      "evidence": [
+        "uv run pytest -q → exit 0（171 passed，日志 artifacts/logs/pytest-full.log）；uv run pytest -q backend/tests/contracts → 10 passed（artifacts/logs/pytest-contracts.log）；ruff check → All checks passed",
+        "cd frontend && npm run typecheck / npm run test(26) / npm run build / npm run test:e2e(4 passed) 全部 exit 0",
+        "规模性能：1000 SKU/10000 素材/2000 组/20 标签，元数据筛选 P50 21.3ms、P95 36.0ms（目标<500ms），性能报告 artifacts/perf-report.json",
+        "重启+迁移：停服→迁移→重启后数据/文件/标签/组/ASIN/布局设置完整（test_restart_persistence.py）；备份恢复演练（test_backup_restore.py）",
+        "生产模式：FastAPI 同源服务 frontend/dist：GET / 200、SPA 回退 200、/assets/*.js 200、/api/v1/health 200",
+        "视觉：1440×900 与 900px 窄屏截图 artifacts/screenshots/*.png；E2E bounding box 比例断言",
+        "安全：未认证写 401、CSRF 缺失 403、路径穿越拒绝、ZIP 穿越防护、CSV 公式注入转义、WPS token 不出现在响应/DB/日志",
+        "披露：T16/T17/T18/T24 因 WPS 真实授权缺失未通过；T19/T20 仅 Mock 覆盖；T28 WPS 路径阻塞（本地导入路径已验证）。详见 docs/acceptance.md 与 docs/wps-probe.md",
+        "交付范围决定（2026-12-09 用户明确指示「暂不接 WPS」）：按当前范围交付；WPS 相关 T16–T20/T24/T28 保持未通过/仅 mock 披露，A01/A09/A11 维持 blocked；后续提供 WPS 应用凭证、官方回调与真实文档 ID 后按 docs/wps-probe.md §4 复测即可转 done，无需重构。"
+      ],
+      "blocker": {
+        "reason": "WPS 真实授权不可得：无 client_id/secret、无官方可用 OAuth 回调、无真实在线表格/多维表格 file_id，T16/T17/T18/T24 无法真实通过，T19/T20 仅 mock，T28 WPS 路径阻塞。",
+        "not_blocking": "T01–T15、T21–T23、T25–T27 全部真实通过；本地应用可运行、可构建、可恢复。",
+        "unblock_steps": [
+          "用户提供 WPS 应用凭证与授权回调，完成官方用户授权（只读 scope kso.sheets.read / kso.dbsheet.read）",
+          "按要求提供一份真实在线表格与一份真实多维表格及字段样例",
+          "按 docs/wps-probe.md §4 复测 T16–T20/T24/T28 后，A01/A09/A11 方可转 done"
+        ],
+        "user_decision": "暂不接 WPS（2026-12-09），按当前范围交付；待授权材料补齐后复测。"
+      }
+    },
+    {
+      "id": "A12",
+      "title": "桌面应用打包与安装包分发",
+      "depends_on": [],
+      "priority": "P0",
+      "status": "done",
+      "requirements": [],
+      "acceptance_ids": [],
+      "steps": [
+        "新增桌面入口 backend/app/desktop.py：窗口（WebView2）+ 本地服务同进程，关窗即停服；已运行实例则前置已有窗口",
+        "让资源定位支持冻结运行：db/migrate.py 的 PROJECT_ROOT 在 PyInstaller 下取 _MEIPASS；alembic 不再加载 ini（避免 fileConfig 关闭日志）",
+        "PyInstaller 打包 onedir（packaging/ecom_assets.spec），收齐 migrations、frontend/dist、schema.sql、图标与动态导入",
+        "Inno Setup 生成按用户安装的安装包（packaging/installer.iss）：桌面单图标、开始菜单、卸载、WebView2 缺失时自动安装",
+        "一条命令构建 scripts/build_installer.ps1，版本号唯一来源 pyproject.toml"
+      ],
+      "deliverables": [
+        "backend/app/desktop.py",
+        "packaging/entry_desktop.py",
+        "packaging/ecom_assets.spec",
+        "packaging/installer.iss",
+        "packaging/languages/ChineseSimplified.isl",
+        "scripts/build_installer.ps1",
+        "README.md"
+      ],
+      "checks": [
+        "powershell -File scripts/build_installer.ps1",
+        "安装包静默安装后单桌面图标启动",
+        "EcomAssetsManager.exe --selftest 8 退出码 0"
+      ],
+      "done_gate": "安装包可安装；桌面只有一个图标，双击打开应用窗口；窗口关闭后本地服务与端口释放；卸载保留业务数据。",
+      "evidence": [
+        "构建：scripts/build_installer.ps1 -SkipFrontend → exit 0，产物 dist/installer/EcomAssetsManager-Setup-0.2.0.exe（29.9 MB），程序本体 64.9 MB/832 文件",
+        "安装：/VERYSILENT 安装 exit 0；桌面仅 1 个「电商素材管理」快捷方式（目标 ...\\Programs\\EcomAssetsManager\\EcomAssetsManager.exe），开始菜单 1 项",
+        "启动：双击桌面图标 → 进程 1 个、窗口标题「电商素材管理」、127.0.0.1:8765/health 200；再次双击 → 仍为 1 个进程（复用已有窗口）",
+        "界面真实性：发行版 --selftest 8 → 退出码 0，日志 selftest ok=True，页面文本含「服务正常 / 已认证（浏览器会话）/ 素材工作台」",
+        "退出：关闭窗口 → 进程归零、8765 端口无 LISTEN（仅 TIME_WAIT）、desktop.log 记录「窗口已关闭，服务停止」",
+        "卸载：unins000.exe /VERYSILENT exit 0；安装目录与桌面快捷方式删除；%LOCALAPPDATA%\\EcomAssetManager 业务数据保留",
+        "排障记录：窗口版 sys.stderr 为 None 导致 uvicorn 日志初始化崩溃（已修，log_config=None + 占位流）；alembic 动态加载的迁移脚本需 collect_submodules('backend') 才进包"
+      ],
+      "blocker": null
+    }
+  ]
+}

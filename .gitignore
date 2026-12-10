@@ -1,0 +1,57 @@
+# runtime data (never commit real data)
+.dev-data/
+.test-data/
+data/
+artifacts/tmp/
+*.sqlite3
+*.sqlite3-wal
+*.sqlite3-shm
+
+# python
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+*.egg-info/
+
+# node
+frontend/node_modules/
+frontend/dist/
+frontend/.vite/
+frontend/test-results/
+frontend/playwright-report/
+frontend/blob-report/
+
+# env / secrets
+.env
+.env.local
+*.pem
+*.key
+
+# os
+Thumbs.db
+.DS_Store
+
+# e2e data / frontend logs
+.e2e-data/
+frontend/.e2e-data/
+frontend/test-results/
+
+# 临时构建/同步日志
+sync.log
+*.log
+
+# 桌面安装包构建产物（由 scripts/build_installer.ps1 生成，不进仓库）
+/dist/
+/build/
+/dist-debug/
+/build-debug/
+/packaging/runtime/
+.desktop-test/
+
+# 公开镜像：真实业务资料不进公开仓库
+reference/
+*.xlsx
+
