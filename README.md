@@ -1,3 +1,5 @@
+> 本仓库是**公开镜像**：只含源码与通用文档，真实产品资料（reference/ 下的 SKU 表与 PRD）不在其中。
+
 # 电商素材管理系统（ecom-assets）
 
 本地优先的 Amazon US 电商素材与产品资料管理应用。后端 FastAPI + SQLite，前端 React/Vite，
