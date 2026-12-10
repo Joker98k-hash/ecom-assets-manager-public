@@ -50,8 +50,3 @@ sync.log
 /build-debug/
 /packaging/runtime/
 .desktop-test/
-
-# 公开镜像：真实业务资料不进公开仓库
-reference/
-*.xlsx
-

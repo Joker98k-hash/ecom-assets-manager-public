@@ -6,6 +6,7 @@ import type { ApModule, OperationCommit, SetItem, ViewDefaults } from "../../api
 import { AspectImage } from "../../components/AspectImage";
 import { AssetPickerDialog } from "../../components/AssetPickerDialog";
 import { ExportDialog } from "../../components/ExportDialog";
+import { ImageReviewDialog, type ReviewItem } from "../../components/ImageReviewDialog";
 import { Modal } from "../../components/Modal";
 import { OperationDialog } from "../../components/OperationDialog";
 import { TextPromptDialog } from "../../components/TextPromptDialog";
@@ -27,6 +28,7 @@ interface SetDetailPanelProps {
   onOpenLayout: () => void;
   onChanged: () => void;
   onUpload: () => void;
+  onAddApImage?: (moduleId: string, device: "pc" | "mobile") => void;
 }
 
 function ItemCard({
@@ -38,6 +40,7 @@ function ItemCard({
   onMove,
   onReplace,
   onRemove,
+  onPreview,
 }: {
   item: SetItem;
   index: number;
@@ -47,12 +50,19 @@ function ItemCard({
   onMove: (delta: number) => void;
   onReplace: () => void;
   onRemove: () => void;
+  onPreview?: () => void;
 }) {
   return (
     <figure className="image-card" data-testid="sheet-item" data-item-id={item.id} data-type={item.type} data-asset-id={item.asset_id}>
-      <div className="image-card-media">
+      <button
+        type="button"
+        className="image-card-media"
+        onClick={() => onPreview?.()}
+        aria-label={`查看大图 ${item.title || item.asset.original_name}`}
+        data-testid="sheet-image-open"
+      >
         <AspectImage asset={item.asset} testId="sheet-image" alt={item.title || item.asset.original_name} />
-      </div>
+      </button>
       <figcaption className="image-card-body">
         <div className="image-card-title" data-testid="sheet-item-title">
           {item.title || item.asset.original_name}
@@ -95,11 +105,15 @@ function ApEnd({
   item,
   onReplace,
   onRemove,
+  onAdd,
+  onPreview,
 }: {
   device: "pc" | "mobile";
   item: SetItem | null;
   onReplace: (item: SetItem) => void;
   onRemove: (item: SetItem) => void;
+  onAdd?: (device: "pc" | "mobile") => void;
+  onPreview?: () => void;
 }) {
   const label = device === "pc" ? "PC" : "Mobile";
   if (!item) {
@@ -107,13 +121,20 @@ function ApEnd({
       <div className="ap-end missing" data-testid={`ap-missing-${device}`}>
         <span className="ap-end-label">{label}</span>
         <div className="missing-end">缺 {label}</div>
+        {onAdd ? (
+          <button type="button" className="btn sm primary" onClick={() => onAdd(device)} data-testid={`ap-add-${device}`}>
+            ＋ 添加{label === "PC" ? "电脑端" : "移动端"}图
+          </button>
+        ) : null}
       </div>
     );
   }
   return (
     <div className="ap-end" data-testid={`ap-end-${device}`}>
       <span className="ap-end-label">{label}</span>
-      <AspectImage asset={item.asset} testId={`ap-end-image-${device}`} alt={`${label} 端 A+ 图片`} />
+      <button type="button" className="ap-end-media" onClick={() => onPreview?.()} data-testid={`ap-end-open-${device}`}>
+        <AspectImage asset={item.asset} testId={`ap-end-image-${device}`} alt={`${label} 端 A+ 图片`} />
+      </button>
       <div className="ap-end-meta small muted">
         {formatDimensions(item.asset.display_width, item.asset.display_height)}
       </div>
@@ -130,7 +151,15 @@ function ApEnd({
 }
 
 /** 素材组详情：普通图片按类型网格、A+ 模块 PC/Mobile 双端、布局设置、排序/替换/移出/ASIN/导出等写操作。 */
-export function SetDetailPanel({ setId, viewDefaults, onClose, onOpenLayout, onChanged, onUpload }: SetDetailPanelProps) {
+export function SetDetailPanel({
+  setId,
+  viewDefaults,
+  onClose,
+  onOpenLayout,
+  onChanged,
+  onUpload,
+  onAddApImage,
+}: SetDetailPanelProps) {
   const detailQuery = useImageSetDetail(setId);
   const detail = detailQuery.data;
   const toast = useToast();
@@ -138,6 +167,31 @@ export function SetDetailPanel({ setId, viewDefaults, onClose, onOpenLayout, onC
 
   const [op, setOp] = useState<OpRequest | null>(null);
   const [reordering, setReordering] = useState(false);
+  const [review, setReview] = useState<{ items: ReviewItem[]; index: number } | null>(null);
+  // A+ 双端图片按模块顺序展平，供审图左右切换
+  const apReview = () => {
+    const flat: ReviewItem[] = [];
+    for (const module of detail?.ap_modules ?? []) {
+      for (const device of ["pc", "mobile"] as const) {
+        const end = device === "pc" ? module.pc : module.mobile;
+        if (end) {
+          flat.push({
+            id: end.id,
+            asset: end.asset,
+            title: `${module.title} · ${device === "pc" ? "PC" : "移动端"}`,
+          });
+        }
+      }
+    }
+    return flat;
+  };
+  const apReviewItems = apReview;
+  const apReviewIndex = (moduleId: string, device: "pc" | "mobile") => {
+    const items = apReview();
+    const module = detail?.ap_modules.find((entry) => entry.id === moduleId);
+    const end = module ? (device === "pc" ? module.pc : module.mobile) : null;
+    return end ? items.findIndex((entry) => entry.id === end.id) : 0;
+  };
   const [replaceItem, setReplaceItem] = useState<SetItem | null>(null);
   const [exportOpen, setExportOpen] = useState(false);
   const [asinOpen, setAsinOpen] = useState(false);
@@ -288,12 +342,22 @@ export function SetDetailPanel({ setId, viewDefaults, onClose, onOpenLayout, onC
   }
 
   if (!detail) {
+    const reason = detailQuery.isError
+      ? errorMessage(detailQuery.error)
+      : "素材组可能已被删除，或链接里的 ID 已失效";
     return (
       <section className="section section-pad detail-panel" data-testid="set-detail">
-        <div className="banner warn">加载素材组详情失败，请重试或刷新。</div>
-        <button type="button" className="btn" onClick={onClose}>
-          关闭
-        </button>
+        <div className="banner warn" data-testid="detail-unavailable">
+          无法打开该素材组：{reason}
+        </div>
+        <div className="flex" style={{ gap: 8 }}>
+          <button type="button" className="btn" onClick={() => void detailQuery.refetch()} data-testid="detail-retry">
+            重试
+          </button>
+          <button type="button" className="btn primary" onClick={onClose} data-testid="detail-back-to-list">
+            返回素材组
+          </button>
+        </div>
       </section>
     );
   }
@@ -351,7 +415,28 @@ export function SetDetailPanel({ setId, viewDefaults, onClose, onOpenLayout, onC
         </div>
       </div>
 
-      <div className="normal-head">
+      <div className="detail-tabs" role="tablist" data-testid="detail-tabs">
+        <button
+          type="button"
+          role="tab"
+          className="btn sm"
+          onClick={() => document.getElementById("detail-normal")?.scrollIntoView({ behavior: "smooth", block: "start" })}
+          data-testid="detail-tab-normal"
+        >
+          主图与配图（{totalNormal}）
+        </button>
+        <button
+          type="button"
+          role="tab"
+          className="btn sm"
+          onClick={() => document.getElementById("detail-ap")?.scrollIntoView({ behavior: "smooth", block: "start" })}
+          data-testid="detail-tab-ap"
+        >
+          A+（{detail.ap_modules.length} 模块）
+        </button>
+      </div>
+
+      <div className="normal-head" id="detail-normal">
         <h3>普通图片（{totalNormal}）</h3>
         {selected.size > 0 ? (
           <div className="flex" data-testid="batch-bar">
@@ -409,6 +494,16 @@ export function SetDetailPanel({ setId, viewDefaults, onClose, onOpenLayout, onC
                   onMove={(delta) => moveItem(group, index, delta)}
                   onReplace={() => setReplaceItem(item)}
                   onRemove={() => removeItems([item.id])}
+                  onPreview={() =>
+                    setReview({
+                      items: detail.normal_items.map((entry) => ({
+                        id: entry.id,
+                        asset: entry.asset,
+                        title: entry.title || entry.asset.original_name,
+                      })),
+                      index: detail.normal_items.findIndex((entry) => entry.id === item.id),
+                    })
+                  }
                 />
               ))}
             </div>
@@ -416,7 +511,7 @@ export function SetDetailPanel({ setId, viewDefaults, onClose, onOpenLayout, onC
         );
       })}
 
-      <section className="detail-section" data-testid="aplus-section">
+      <section className="detail-section" id="detail-ap" data-testid="aplus-section">
         <div className="section-title">
           <h4>A+ 内容（{detail.ap_modules.length} 模块）</h4>
           <button type="button" className="btn sm primary" onClick={() => setModuleCreateOpen(true)} data-testid="ap-create-module">
@@ -464,12 +559,14 @@ export function SetDetailPanel({ setId, viewDefaults, onClose, onOpenLayout, onC
                   </div>
                 </div>
                 <div className="ap-module-ends" data-testid={`ap-module-ends-${module.id}`}>
-                  <ApEnd device="pc" item={module.pc} onReplace={setReplaceItem} onRemove={(item) => removeItems([item.id])} />
+                  <ApEnd device="pc" item={module.pc} onReplace={setReplaceItem} onRemove={(item) => removeItems([item.id])} onAdd={(device) => onAddApImage?.(module.id, device)} onPreview={() => setReview({ items: apReviewItems(), index: apReviewIndex(module.id, "pc") })} />
                   <ApEnd
                     device="mobile"
                     item={module.mobile}
                     onReplace={setReplaceItem}
                     onRemove={(item) => removeItems([item.id])}
+                    onAdd={(device) => onAddApImage?.(module.id, device)}
+                    onPreview={() => setReview({ items: apReviewItems(), index: apReviewIndex(module.id, "mobile") })}
                   />
                 </div>
               </figure>
@@ -512,7 +609,19 @@ export function SetDetailPanel({ setId, viewDefaults, onClose, onOpenLayout, onC
           setLabel={`${detail.product.sku_code} · ${detail.scene.name}`}
           canApPc={canApPc}
           canApMobile={canApMobile}
+          asins={detail.asins}
+          apPcMissing={detail.ap_modules.filter((module) => !module.pc).length}
+          apMobileMissing={detail.ap_modules.filter((module) => !module.mobile).length}
           onClose={() => setExportOpen(false)}
+        />
+      ) : null}
+
+      {review ? (
+        <ImageReviewDialog
+          items={review.items}
+          index={review.index}
+          onIndexChange={(next) => setReview({ items: review.items, index: next })}
+          onClose={() => setReview(null)}
         />
       ) : null}
 

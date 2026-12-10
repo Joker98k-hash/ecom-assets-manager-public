@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { useSearchParams } from "react-router-dom";
 import { errorMessage } from "../../api/client";
@@ -11,21 +11,23 @@ import { useToast } from "../../components/Toast";
 import { ViewSettingsPanel } from "../../components/ViewSettingsPanel";
 import { useProducts } from "../products/useProducts";
 import { buildImageSetQuery, filtersFromSearchParams, filtersToSearchParams, EMPTY_FILTERS } from "../../lib/filters";
-import { AttachDialog, type AttachAsset } from "./AttachDialog";
+import { AttachDialog, type AttachPrepared } from "./AttachDialog";
 import { SetDetailPanel } from "./SetDetailPanel";
 
 const PAGE_SIZE = 24;
 
-interface PendingAttach {
-  setId: string;
-  asins: string[];
-  assets: AttachAsset[];
-}
+type PendingAttach = AttachPrepared;
 
-function SetCard({ set, onSelect }: { set: ImageSetSummary; onSelect: () => void }) {
+function SetCard({ set, onSelect, active }: { set: ImageSetSummary; onSelect: () => void; active?: boolean }) {
   const counts = set.item_counts;
   return (
-    <button type="button" className="set-card" onClick={onSelect} data-testid="set-card" data-set-id={set.id}>
+    <button
+      type="button"
+      className={`set-card${active ? " is-active" : ""}`}
+      onClick={onSelect}
+      data-testid="set-card"
+      data-set-id={set.id}
+    >
       <div className="set-cover">
         {set.cover_asset_id ? (
           <img
@@ -43,33 +45,65 @@ function SetCard({ set, onSelect }: { set: ImageSetSummary; onSelect: () => void
       </div>
       <div className="set-body">
         <div className="set-title">
-          <span className="mono">{set.sku_code}</span>
           <span className="set-product">{set.product_name}</span>
         </div>
         <div className="set-meta small muted">
-          场景 <strong>{set.scene_name}</strong>
+          <span className="mono">{set.sku_code}</span> · 场景 <strong>{set.scene_name}</strong>
           {set.optional_label ? ` · ${set.optional_label}` : ""}
         </div>
         <div className="set-asins">
           {set.asins.length === 0 ? (
             <span className="tag" data-testid="asin-unassigned">未关联 ASIN</span>
           ) : (
-            set.asins.map((asin) => (
-              <span key={asin} className="tag blue mono">
-                {asin}
-              </span>
-            ))
+            <>
+              {set.asins.slice(0, 3).map((asin) => (
+                <span key={asin} className="tag blue mono">
+                  {asin}
+                </span>
+              ))}
+              {set.asins.length > 3 ? <span className="tag">+{set.asins.length - 3}</span> : null}
+            </>
           )}
         </div>
         <div className="set-counts small">
           <span>主图 {counts.main}</span>
           <span>配图 {counts.extra}</span>
-          <span>其他 {counts.other}</span>
-          <span>A+ {counts.ap}</span>
+          {counts.main === 0 ? (
+            <span className="tag red" data-testid="badge-missing-main">
+              缺主图
+            </span>
+          ) : null}
+          {set.ap_module_count === 0 ? (
+            <span className="tag" data-testid="badge-no-ap">暂无 A+</span>
+          ) : (
+            <>
+              <span data-testid="badge-ap-complete">A+ 双端齐全 {set.ap_complete_module_count ?? 0}</span>
+              {(set.ap_missing_module_count ?? 0) > 0 ? (
+                <span className="tag orange" data-testid="badge-ap-missing">
+                  缺端模块 {set.ap_missing_module_count}
+                </span>
+              ) : null}
+            </>
+          )}
         </div>
       </div>
     </button>
   );
+}
+
+/** 宽屏断点：≥1200px 采用列表 + 详情双栏（方案任务 3）。 */
+function useWideLayout(): boolean {
+  const [wide, setWide] = useState(() =>
+    typeof window === "undefined" ? true : window.matchMedia("(min-width: 1200px)").matches,
+  );
+  useEffect(() => {
+    const mql = window.matchMedia("(min-width: 1200px)");
+    const listener = (event: MediaQueryListEvent) => setWide(event.matches);
+    mql.addEventListener("change", listener);
+    setWide(mql.matches);
+    return () => mql.removeEventListener("change", listener);
+  }, []);
+  return wide;
 }
 
 /** /workspace：四项组合筛选 + 素材组列表 + 组详情（普通/A+ 真实宽高比网格与写操作）。 */
@@ -91,8 +125,32 @@ export function WorkspacePage() {
 
   const [layoutOpen, setLayoutOpen] = useState(false);
   const [attachOpen, setAttachOpen] = useState(false);
-  const [attachDefaults, setAttachDefaults] = useState<{ skuId?: string; sceneId?: string; assets?: AttachAsset[] }>({});
+  const [attachDefaults, setAttachDefaults] = useState<{
+    skuId?: string;
+    sceneId?: string;
+    assets?: { asset_id: string }[];
+    setId?: string;
+    moduleId?: string;
+    device?: "pc" | "mobile";
+  }>({});
   const [pendingAttach, setPendingAttach] = useState<PendingAttach | null>(null);
+  const wide = useWideLayout();
+  const listRef = useRef<HTMLDivElement | null>(null);
+  const listScrollTop = useRef(0);
+
+  // 从详情返回列表时恢复滚动位置（筛选/分页/选中都在 URL 里，天然保留）
+  const leavingDetail = useRef(false);
+  useEffect(() => {
+    if (selectedSetId) {
+      leavingDetail.current = true;
+      listScrollTop.current = window.scrollY;
+      return;
+    }
+    if (leavingDetail.current) {
+      window.scrollTo({ top: listScrollTop.current });
+      leavingDetail.current = false;
+    }
+  }, [selectedSetId]);
 
   const refresh = () => {
     void queryClient.invalidateQueries({ queryKey: ["image-sets"] });
@@ -132,6 +190,9 @@ export function WorkspacePage() {
   const items = setsQuery.data?.items ?? [];
   const totalPages = Math.max(1, Math.ceil(total / PAGE_SIZE));
   const selectedSku = products.find((product) => product.id === filters.skuId);
+  const hasActiveFilters = Boolean(
+    filters.categoryId || filters.skuId || filters.sceneId || filters.asin || filters.asinState,
+  );
 
   const handleAttachReady = (prepared: PendingAttach) => {
     setAttachOpen(false);
@@ -199,6 +260,12 @@ export function WorkspacePage() {
         />
       </div>
 
+      <div className={wide ? "workspace-split" : "workspace-stack"} data-testid="workspace-layout">
+        <div
+          className={`workspace-list${!wide && selectedSetId ? " is-hidden" : ""}`}
+          ref={listRef}
+          data-testid="workspace-list"
+        >
       <div className="gallery-head">
         <div>
           <h2 style={{ fontSize: 16 }}>素材组</h2>
@@ -232,35 +299,90 @@ export function WorkspacePage() {
         </div>
       ) : null}
 
+      {setsQuery.isLoading ? (
+        <div className="empty-state" data-testid="workspace-loading">
+          <h3>正在加载素材组…</h3>
+          <p className="small muted">首次加载通常只需一两秒。</p>
+        </div>
+      ) : null}
+
       {!setsQuery.isLoading && items.length === 0 ? (
         <div className="empty-state" data-testid="workspace-empty">
-          <h3>{selectedSku ? `SKU ${selectedSku.sku_code} 还没有素材组` : "当前筛选下没有素材组"}</h3>
-          <p>可以上传图片并归类到 SKU/场景（自动创建素材组），或调整上方四项筛选。</p>
-          <button type="button" className="btn primary" onClick={openUploadDialog}>
-            上传 / 归类图片
-          </button>
+          {hasActiveFilters ? (
+            <>
+              <h3>当前筛选下没有素材组</h3>
+              <p>可以放宽筛选条件，或直接为这个 SKU 上传图片并归类。</p>
+              <div className="flex" style={{ gap: 8, justifyContent: "center" }}>
+                <button
+                  type="button"
+                  className="btn"
+                  onClick={() =>
+                    setSearchParams((current) => {
+                      const params = filtersToSearchParams(current, EMPTY_FILTERS);
+                      params.delete("set");
+                      params.delete("page");
+                      return params;
+                    })
+                  }
+                  data-testid="workspace-clear-filters"
+                >
+                  清除筛选
+                </button>
+                <button type="button" className="btn primary" onClick={openUploadDialog} data-testid="workspace-empty-upload">
+                  上传 / 归类图片
+                </button>
+              </div>
+            </>
+          ) : (
+            <>
+              <h3>{selectedSku ? `SKU ${selectedSku.sku_code} 还没有素材组` : "还没有素材组"}</h3>
+              <p>上传图片并归类到 SKU / 场景，会自动创建素材组。</p>
+              <button type="button" className="btn primary" onClick={openUploadDialog} data-testid="workspace-empty-upload">
+                上传 / 归类图片
+              </button>
+            </>
+          )}
         </div>
       ) : null}
 
       <div className="set-grid" data-testid="set-grid">
         {items.map((set) => (
-          <SetCard key={set.id} set={set} onSelect={() => selectSet(set.id)} />
+          <SetCard key={set.id} set={set} active={set.id === selectedSetId} onSelect={() => selectSet(set.id)} />
         ))}
       </div>
 
-      {selectedSetId ? (
-        <SetDetailPanel
-          setId={selectedSetId}
-          viewDefaults={viewDefaults}
-          onClose={() => selectSet("")}
-          onOpenLayout={() => setLayoutOpen(true)}
-          onChanged={refresh}
-          onUpload={() => {
-            setAttachDefaults({});
-            setAttachOpen(true);
-          }}
-        />
-      ) : null}
+        </div>
+        {selectedSetId ? (
+          <div className="workspace-detail" data-testid="workspace-detail-column">
+            {!wide ? (
+              <button
+                type="button"
+                className="btn sm"
+                onClick={() => selectSet("")}
+                data-testid="back-to-list"
+                style={{ marginBottom: 8 }}
+              >
+                ← 返回素材组
+              </button>
+            ) : null}
+            <SetDetailPanel
+              setId={selectedSetId}
+              viewDefaults={viewDefaults}
+              onClose={() => selectSet("")}
+              onOpenLayout={() => setLayoutOpen(true)}
+              onChanged={refresh}
+              onUpload={() => {
+                setAttachDefaults({});
+                setAttachOpen(true);
+              }}
+            />
+          </div>
+        ) : wide ? (
+          <div className="workspace-detail workspace-detail-empty small muted" data-testid="workspace-detail-empty">
+            从左侧选择一个素材组，查看图片、缺项与 ASIN。
+          </div>
+        ) : null}
+      </div>
 
       {layoutOpen ? <ViewSettingsPanel viewDefaults={viewDefaults} onClose={() => setLayoutOpen(false)} /> : null}
 
@@ -271,6 +393,11 @@ export function WorkspacePage() {
           defaultSkuId={attachDefaults.skuId}
           defaultSceneId={attachDefaults.sceneId}
           existingAssets={attachDefaults.assets}
+          lock={
+            attachDefaults.setId && attachDefaults.moduleId
+              ? { setId: attachDefaults.setId, moduleId: attachDefaults.moduleId, device: attachDefaults.device ?? "pc" }
+              : null
+          }
           onClose={() => setAttachOpen(false)}
           onReady={handleAttachReady}
         />
@@ -278,12 +405,9 @@ export function WorkspacePage() {
 
       {pendingAttach ? (
         <OperationDialog
-          title="将图片加入素材组"
-          operation="asset_set.attach"
-          payload={{
-            set_id: pendingAttach.setId,
-            assets: pendingAttach.assets,
-          }}
+          title={pendingAttach.title}
+          operation={pendingAttach.operation}
+          payload={pendingAttach.payload}
           sharedScope={pendingAttach.asins.length > 1 ? { asins: pendingAttach.asins } : null}
           onClose={() => setPendingAttach(null)}
           onCommitted={handleAttachCommitted}

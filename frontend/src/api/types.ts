@@ -237,6 +237,8 @@ export interface ImageSetSummary {
   is_unassigned: boolean;
   item_counts: { main: number; extra: number; other: number; ap: number };
   ap_module_count: number;
+  ap_complete_module_count?: number;
+  ap_missing_module_count?: number;
   ap_devices: string[];
   cover_asset_id: string | null;
   revision: number;

@@ -52,15 +52,26 @@ class Server:
                 "PYTHONIOENCODING": "utf-8",
             }
         )
-        self.process = subprocess.Popen(
-            [sys.executable, "-m", "uvicorn", "backend.app.main:app", "--host", "127.0.0.1",
-             "--port", str(self.port), "--log-level", "warning"],
-            cwd=PROJECT_ROOT,
-            env=env,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-        )
-        assert _health_ok(self.base_url), "服务启动失败"
+        db_file = self.data_dir / "db" / "app.sqlite3"
+        # 端口可能被其它测试遗留的服务占用：健康检查会连到别人的实例，
+        # 后续写入就落到别的数据目录。启动后校验本实例确实创建了自己的数据库。
+        fresh = not db_file.exists()
+        for attempt in range(3):
+            self.process = subprocess.Popen(
+                [sys.executable, "-m", "uvicorn", "backend.app.main:app", "--host", "127.0.0.1",
+                 "--port", str(self.port), "--log-level", "warning"],
+                cwd=PROJECT_ROOT,
+                env=env,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+            if _health_ok(self.base_url) and (not fresh or db_file.exists()):
+                return
+            self.stop()
+            if attempt < 2:
+                self.port = _free_port()
+                self.base_url = f"http://127.0.0.1:{self.port}"
+        raise AssertionError("服务启动失败：端口被占用或数据目录未创建")
 
     def stop(self) -> None:
         if self.process is None:
@@ -70,7 +81,17 @@ class Server:
             self.process.wait(timeout=15)
         except subprocess.TimeoutExpired:  # pragma: no cover
             self.process.kill()
+            self.process.wait(timeout=10)
         self.process = None
+        # 等监听端口真正释放，避免下次启动连到正在关闭的 socket
+        deadline = time.time() + 10
+        while time.time() < deadline:
+            with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+                try:
+                    sock.bind(("127.0.0.1", self.port))
+                    break
+                except OSError:  # pragma: no cover
+                    time.sleep(0.2)
 
     def client(self) -> httpx.Client:
         return httpx.Client(
@@ -166,7 +187,16 @@ def test_restart_keeps_business_state_and_migration_is_safe(tmp_path: Path) -> N
     # 迁移升级（幂等）后重启
     from backend.app.db.migrate import current_revision, run_migrations
 
-    run_migrations(data_dir / "db" / "app.sqlite3")
+    last_error: Exception | None = None
+    for _attempt in range(5):
+        try:
+            run_migrations(data_dir / "db" / "app.sqlite3")
+            last_error = None
+            break
+        except Exception as error:  # Windows 下子进程刚退出时可能短暂持有文件句柄
+            last_error = error
+            time.sleep(0.5)
+    assert last_error is None, f"迁移失败：{last_error}"
     assert current_revision(data_dir / "db" / "app.sqlite3") == "0001_initial"
 
     server.start()

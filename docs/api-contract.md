@@ -316,3 +316,31 @@ GET /assets 的四项条件与类型必须在**同一条有效使用关系**（i
 - `POST /session/exchange` `{nonce}` → 设置 HttpOnly+SameSite=Strict `ecom_session` cookie 与可读 `ecom_csrf`，返回 `csrf_token`；nonce 一次性。
 - `POST /session/logout`、`GET /session/me`。cookie 写请求必须带 `X-CSRF-Token`。
 - `GET /health`、`GET /api/v1/health` 未认证，仅返回脱敏存活状态。
+
+## asset_set.attach_batch（任务 2 新增）
+
+一次性完成「目标定位 + 图片用途 +（可选）新建场景/组/A+ 模块 + 引用写入」的组合操作，
+仍走通用 `POST /api/v1/operations/preview` 与 `/operations/{plan_id}/commit`。
+
+请求 `payload`：
+
+| 字段 | 说明 |
+|---|---|
+| `target.kind` | `existing_set` / `new_set` / `new_scene`，三者互斥 |
+| `target.set_id` | `existing_set` 必填；禁止同时传新建字段 |
+| `target.scene_id`, `target.label` | `new_set`：挂到已有场景，label 可选 |
+| `target.sku_id`, `target.scene_name`, `target.label` | `new_scene`：同 SKU 同名场景已存在时返回 `SCENE_EXISTS` 并回带 `existing_scene` |
+| `new_modules[]` | `{key,title}`，临时键仅用于本请求内把多张图指向待创建模块 |
+| `assets[]` | `{asset_id,type}`；`type=ap` 时需 `device=pc/mobile` 且 `module_id` 与 `module_key` 二选一 |
+| `shared_policy`,`selected_asins` | 仅 `existing_set` 且被多 ASIN 共享时使用，语义同 `asset_set.attach` |
+| `expected_revisions` | 可选，写入 preconditions 供提交时复核 |
+
+预览响应在通用字段外补充：`target`（kind/set_id/scene_id/sku_code/既有同名场景）、
+`new_modules`、`placement`（每张图的用途与模块引用）。
+
+提交响应：`set_id`、`new_set_id`（拆分时）、`affected_asins`、`other_asins_unchanged`、
+`created`（新增条目）、`created_objects`（`scene`/`set`/`modules`）、`assets_status_changed`
+（本次由 `unclassified` 转为 `library` 的素材）。
+
+事务语义：预览不写业务表；提交在**单一事务**内创建场景/组/模块/条目并写审计，
+内部只用 `flush`，不调用 `commit_now`，失败整体回滚。

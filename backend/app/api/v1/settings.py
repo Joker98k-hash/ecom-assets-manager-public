@@ -14,8 +14,10 @@ from backend.app.auth import AuthContext
 from backend.app.db.models import Setting
 from backend.app.db.session import utcnow
 from backend.app.domain.common import (
+    get_setting,
     get_view_defaults,
     set_setting,
+    validate_saved_filters,
     validate_view_defaults,
 )
 from backend.app.errors import BadRequest
@@ -41,6 +43,7 @@ async def read_settings(
     return success(
         {
             "view_defaults": get_view_defaults(session),
+            "saved_filters": get_setting(session, "saved_filters", []),
             "settings": values,
         }
     )
@@ -61,6 +64,8 @@ async def patch_settings(
         current = get_view_defaults(session)
         current[group] = validate_view_defaults({group: value}).get(group, current.get(group))
         set_setting(session, "view_defaults", current)
+    elif payload.key == "saved_filters":
+        set_setting(session, "saved_filters", validate_saved_filters(value))
     elif payload.key == "theme":
         if value not in {"light", "dark", "system"}:
             raise BadRequest("INVALID_SETTING", "theme 只能是 light/dark/system")

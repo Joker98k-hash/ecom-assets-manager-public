@@ -395,6 +395,7 @@ test("工作台：四项独立筛选 + 真实宽高比 + 普通/A+ 布局 + 设�
   await expect(page.getByTestId("layout-settings")).toBeHidden();
   await page.reload();
   await expect(page.getByTestId("set-detail")).toBeVisible();
+  await expect(page.getByTestId("normal-grid-main")).toBeVisible();
   const autoExpected = await page.evaluate(() => {
     const element = document.querySelector('[data-testid="normal-grid-main"]');
     if (!element) return 0;
@@ -469,7 +470,9 @@ test("共享组 split：预演显示受影响 ASIN，提交后原组/新组 ASIN
   const opDialog = page.getByTestId("op-dialog");
   await expect(opDialog).toBeVisible();
   await expect(page.getByTestId("shared-scope")).toBeVisible();
-  await expect(page.getByTestId("op-can-apply")).toContainText("存在冲突");
+  // 新交互（任务1）：共享组未明确范围前不发起预演，直接禁用提交并提示范围
+  await expect(page.getByTestId("op-commit-button")).toBeDisabled();
+  await expect(page.getByTestId("op-preview")).toHaveCount(0);
 
   await page.getByTestId("shared-policy-split").check();
   await page.getByTestId(`shared-asin-${ASIN_A}`).check();

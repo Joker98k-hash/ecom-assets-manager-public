@@ -2,6 +2,9 @@
 
 所有写操作：preview 计算并持久化计划（不改业务记录）→ commit 在复核 revision 后原子执行。
 计划 TTL 默认 15 分钟；提交是操作安全机制，不是素材版本。
+
+任务 1 第 6 点：同一计划可重放结果（响应丢失时前端按原 plan_id 核对），
+并发提交通过条件更新抢占，保证一个计划最多应用一次。
 """
 
 from __future__ import annotations
@@ -10,6 +13,7 @@ from collections.abc import Callable
 from datetime import datetime
 from typing import Any
 
+from sqlalchemy import update
 from sqlalchemy.orm import Session
 
 from backend.app.api.envelope import json_dumps, json_loads
@@ -82,6 +86,18 @@ def preview_operation(
     }
 
 
+def _replay(plan: OperationPlan, actor: str) -> dict[str, Any]:
+    if plan.actor != actor:
+        raise Conflict("PLAN_ACTOR_MISMATCH", "计划由其他 actor 创建", plan_actor=plan.actor)
+    return {
+        "plan_id": plan.id,
+        "operation": plan.operation,
+        "status": plan.status,
+        "result": json_loads(plan.result_json, {}) or {},
+        "replayed": True,
+    }
+
+
 def commit_plan(
     session: Session,
     *,
@@ -93,12 +109,15 @@ def commit_plan(
     plan = session.get(OperationPlan, plan_id)
     if plan is None:
         raise NotFound("PLAN_NOT_FOUND", "操作计划不存在或已清理", plan_id=plan_id)
+
+    # 已应用：同一 actor 直接取回已保存结果（响应丢失后不重复执行业务写入）
+    if plan.status == "applied":
+        return _replay(plan, actor)
     if plan.status != "ready":
         raise Conflict("PLAN_NOT_READY", f"计划状态为 {plan.status}，不能提交", status=plan.status)
     expires = parse_utc(plan.expires_at)
     if expires is None or expires < datetime.now(expires.tzinfo):
         plan.status = "expired"
-        plan.updated_at = utcnow()
         session.flush()
         raise Conflict("PLAN_EXPIRED", "操作计划已过期，请重新预演", plan_id=plan_id)
     if not confirm:
@@ -108,12 +127,26 @@ def commit_plan(
     apply_fn = _APPLY.get(plan.operation)
     if apply_fn is None:
         raise NotFound("UNKNOWN_OPERATION", f"不支持的操作: {plan.operation}")
+
+    # 并发保护：条件更新抢占计划（ready → applied），只有抢到的请求执行写入。
+    # 与业务写入同一事务，apply 抛错时抢占随事务一起回滚。
+    claimed = session.execute(
+        update(OperationPlan)
+        .where(OperationPlan.id == plan_id, OperationPlan.status == "ready")
+        .values(status="applied")
+    )
+    if claimed.rowcount != 1:
+        session.expire_all()
+        current = session.get(OperationPlan, plan_id)
+        if current is not None and current.status == "applied":
+            return _replay(current, actor)
+        raise Conflict("PLAN_NOT_READY", "计划已被其他请求处理，请重新预演", plan_id=plan_id)
+
     payload = (json_loads(plan.target_json, {}) or {}).get("payload", {})
     preconditions = json_loads(plan.preconditions_json, {}) or {}
     result = apply_fn(session, payload, preconditions, actor)
-    plan.status = "applied"
+    plan = session.get(OperationPlan, plan_id)
     plan.result_json = json_dumps(result)
-    plan.updated_at = utcnow()
     session.flush()
     audit(
         session,
@@ -124,4 +157,10 @@ def commit_plan(
         change=result,
     )
     commit_now(session)
-    return {"plan_id": plan.id, "operation": plan.operation, "status": plan.status, "result": result}
+    return {
+        "plan_id": plan.id,
+        "operation": plan.operation,
+        "status": plan.status,
+        "result": result,
+        "replayed": False,
+    }

@@ -570,6 +570,28 @@ def enqueue_ap_stitch_job(
     ap_entries = [entry for entry in group["entries"] if entry["type"] == "ap" and entry["device"] == device]
     if not ap_entries:
         raise Conflict("AP_DEVICE_MISSING", f"该素材组没有 {device} 端 A+ 图片", set_id=set_id)
+    # 幂等：同一组同一端已有排队/运行中的长图任务时直接复用，避免重复点击生成多份文件
+    from datetime import UTC, datetime
+
+    from sqlalchemy import select as _select
+
+    from backend.app.db.models import Job
+
+    for existing in session.execute(
+        _select(Job).where(Job.kind == "export", Job.status.in_(("queued", "running", "succeeded")))
+    ).scalars():
+        if existing.status == "succeeded":
+            # 只在极短窗口内复用已完成任务，用于挡住重复点击；更久之后允许重新生成
+            created = parse_utc(existing.created_at)
+            if created is None or (datetime.now(UTC) - created).total_seconds() > 120:
+                continue
+        previous = json_loads(existing.payload_json, {}) or {}
+        if (
+            previous.get("kind") == "ap_stitch"
+            and previous.get("set_id") == set_id
+            and previous.get("device") == device
+        ):
+            return job_to_dict(existing)
     job = create_job(
         session,
         kind="export",

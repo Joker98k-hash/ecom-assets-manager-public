@@ -21,6 +21,27 @@ interface OperationDialogProps {
   confirmLabel?: string;
 }
 
+const TYPE_LABELS: Record<string, string> = {
+  main: "主图",
+  extra: "配图",
+  ap: "A+ 图",
+  other: "其他图",
+};
+
+const OPERATION_VERBS: Record<string, string> = {
+  "asset_set.replace": "替换",
+  "asset_set.attach": "添加",
+  "asset_set.remove_items": "移出",
+  "asset_set.reorder": "调整顺序",
+  "ap_module.create": "新建 A+ 模块",
+  "ap_module.rename": "重命名 A+ 模块",
+  "ap_module.remove": "删除 A+ 模块",
+  "asin.assign": "关联 ASIN",
+  "asin.unassign": "解除 ASIN",
+  "asset.set_status": "修改状态",
+  "trash.restore": "恢复",
+};
+
 function conflictsOf(error: unknown): { code: string; message: string; details?: unknown }[] {
   if (!error || typeof error !== "object") return [];
   const candidate = error as { code?: string; message?: string; details?: unknown };
@@ -28,10 +49,24 @@ function conflictsOf(error: unknown): { code: string; message: string; details?:
   return [{ code: candidate.code ?? "ERROR", message: candidate.message, details: candidate.details }];
 }
 
+function itemTypeOf(payload: Record<string, unknown>): string {
+  const direct = payload.type;
+  if (typeof direct === "string") return TYPE_LABELS[direct] ?? "";
+  const assets = payload.assets;
+  if (Array.isArray(assets) && assets.length > 0) {
+    const first = assets[0] as { type?: unknown };
+    if (typeof first?.type === "string") return TYPE_LABELS[first.type] ?? "";
+  }
+  return "";
+}
+
 /**
  * 统一「预演 → 确认提交」对话框（所有域写操作共用）。
- * - 共享组必须明确 shared_policy=all 或 split + selected_asins 后才能通过预演；
- * - can_apply=false 时展示 conflicts 原因并禁止直接提交。
+ *
+ * 任务 1 要求（方案 §3.1）：
+ * - 共享组必须先明确范围：修改全部 N 个 ASIN ／ 仅修改所选 ASIN（至少 1 个且不能全选）；
+ * - 预览绑定当次输入：任一项改动立刻作废旧预览并禁用提交；乱序返回只接受最新请求；
+ * - 提交按钮说明业务结果；提交中冻结范围与按钮，防连击。
  */
 export function OperationDialog({
   title,
@@ -53,6 +88,13 @@ export function OperationDialog({
   const [committing, setCommitting] = useState(false);
   const [commitError, setCommitError] = useState<unknown>(null);
   const autoPreviewed = useRef(false);
+  /** 预览结果绑定的输入签名；与当前签名不一致时不允许提交。 */
+  const previewSignature = useRef<string | null>(null);
+  /** 请求序号：只接受最新一次预演响应。 */
+  const requestSeq = useRef(0);
+  const committingRef = useRef(false);
+
+  const splitValid = selectedAsins.length >= 1 && selectedAsins.length < sharedAsins.length;
 
   const effectivePayload = useMemo(() => {
     if (!isShared || !policy) return payload;
@@ -61,29 +103,56 @@ export function OperationDialog({
     return scoped;
   }, [payload, isShared, policy, selectedAsins]);
 
+  /** 当前输入的稳定签名：任何业务输入变化都会产生新签名。 */
+  const signature = useMemo(
+    () => JSON.stringify({ operation, payload: effectivePayload }),
+    [operation, effectivePayload],
+  );
+
+  /** 允许预演的前提：共享组必须已明确合法范围。 */
+  const scopeResolved = !isShared || policy === "all" || (policy === "split" && splitValid);
+  const stale = preview !== null && previewSignature.current !== signature;
+
+  // 输入一变立刻作废旧预览（并让在途请求失效），避免用旧计划提交
+  useEffect(() => {
+    requestSeq.current += 1;
+    previewSignature.current = null;
+    setPreview(null);
+    setPreviewError(null);
+    setCommitError(null);
+  }, [signature]);
+
   const runPreview = useCallback(async () => {
+    if (!scopeResolved) return;
+    const seq = (requestSeq.current += 1);
     setPreviewing(true);
     setPreviewError(null);
     setCommitError(null);
     try {
       const data = await previewOperation(operation, effectivePayload);
+      if (seq !== requestSeq.current) return; // 乱序返回：丢弃旧响应
+      previewSignature.current = signature;
       setPreview(data);
     } catch (error) {
+      if (seq !== requestSeq.current) return;
       setPreview(null);
       setPreviewError(error);
     } finally {
-      setPreviewing(false);
+      if (seq === requestSeq.current) setPreviewing(false);
     }
-  }, [operation, effectivePayload]);
+  }, [operation, effectivePayload, scopeResolved, signature]);
 
   useEffect(() => {
     if (autoPreviewed.current) return;
+    if (!scopeResolved) return;
     autoPreviewed.current = true;
     void runPreview();
-  }, [runPreview]);
+  }, [runPreview, scopeResolved]);
 
   const handleCommit = async () => {
-    if (!preview?.can_apply) return;
+    if (committingRef.current) return;
+    if (!preview?.can_apply || previewSignature.current !== signature) return;
+    committingRef.current = true;
     setCommitting(true);
     setCommitError(null);
     try {
@@ -92,7 +161,11 @@ export function OperationDialog({
       onClose();
     } catch (error) {
       setCommitError(error);
+      // 计划过期或关联已变：作废旧预览，要求重新核对
+      previewSignature.current = null;
+      setPreview(null);
     } finally {
+      committingRef.current = false;
       setCommitting(false);
     }
   };
@@ -100,6 +173,21 @@ export function OperationDialog({
   const hardConflicts = (preview?.conflicts ?? []).filter((conflict) => conflict.severity !== "warning");
   const warnings = (preview?.conflicts ?? []).filter((conflict) => conflict.severity === "warning");
   const affectedAsins = preview?.affected_asins ?? [];
+
+  const commitLabelText = useMemo(() => {
+    if (!preview) return confirmLabel;
+    const verb = OPERATION_VERBS[operation] ?? "执行";
+    const typeLabel = itemTypeOf(payload);
+    const scopeText =
+      isShared && policy === "all"
+        ? `全部 ${sharedAsins.length} 个 ASIN`
+        : affectedAsins.length > 0
+          ? `${affectedAsins.length} 个 ASIN`
+          : "当前素材组";
+    const prefix = preview.split_required ? "仅" : "";
+    const suffix = typeLabel ? ` 的${typeLabel}` : "";
+    return `${prefix}${verb} ${scopeText}${suffix}`;
+  }, [preview, operation, payload, affectedAsins.length, confirmLabel, isShared, policy, sharedAsins.length]);
 
   return (
     <div className="modal-backdrop" role="presentation">
@@ -115,7 +203,8 @@ export function OperationDialog({
           {isShared ? (
             <div className="shared-scope" data-testid="shared-scope">
               <div className="banner warn" style={{ marginBottom: 10 }}>
-                该素材组被 {sharedAsins.length} 个 ASIN 共享。修改前必须明确影响范围：
+                该素材组被 {sharedAsins.length} 个 ASIN 共享
+                {sharedScope?.setLabel ? `（${sharedScope.setLabel}）` : ""}。修改前必须明确影响范围：
               </div>
               <label className="check">
                 <input
@@ -123,10 +212,11 @@ export function OperationDialog({
                   name="shared-policy"
                   value="all"
                   checked={policy === "all"}
+                  disabled={committing}
                   onChange={() => setPolicy("all")}
                   data-testid="shared-policy-all"
                 />
-                全部共享 ASIN 一起修改（{sharedAsins.join("、")}）
+                修改全部 {sharedAsins.length} 个 ASIN（{sharedAsins.join("、")}）
               </label>
               <label className="check">
                 <input
@@ -134,10 +224,11 @@ export function OperationDialog({
                   name="shared-policy"
                   value="split"
                   checked={policy === "split"}
+                  disabled={committing}
                   onChange={() => setPolicy("split")}
                   data-testid="shared-policy-split"
                 />
-                拆分并选择 ASIN（复制本组后仅修改所选 ASIN）
+                仅修改所选 ASIN（复制本组后只改选中的，其余保持原组）
               </label>
               {policy === "split" ? (
                 <div className="shared-options">
@@ -146,6 +237,7 @@ export function OperationDialog({
                       <input
                         type="checkbox"
                         checked={selectedAsins.includes(asin)}
+                        disabled={committing}
                         onChange={(event) =>
                           setSelectedAsins((current) =>
                             event.target.checked ? [...current, asin] : current.filter((item) => item !== asin),
@@ -156,9 +248,22 @@ export function OperationDialog({
                       {asin}
                     </label>
                   ))}
+                  <div className="small muted" data-testid="op-scope-hint" style={{ marginTop: 4 }}>
+                    {splitValid
+                      ? `将新建一个独立素材组：${selectedAsins.join("、")} 使用新图；其余 ${
+                          sharedAsins.length - selectedAsins.length
+                        } 个 ASIN 继续使用原组。`
+                      : "至少选择 1 个 ASIN，且不能全选（全选请改用「修改全部」）。"}
+                  </div>
                 </div>
               ) : null}
-              <button type="button" className="btn sm soft" onClick={() => void runPreview()} disabled={previewing} data-testid="op-preview-button">
+              <button
+                type="button"
+                className="btn sm soft"
+                onClick={() => void runPreview()}
+                disabled={previewing || !scopeResolved || committing}
+                data-testid="op-preview-button"
+              >
                 {previewing ? "预演中…" : "按此范围重新预演"}
               </button>
             </div>
@@ -167,6 +272,12 @@ export function OperationDialog({
           {previewError ? (
             <div className="notice error" data-testid="op-preview-error" style={{ marginBottom: 10 }}>
               预演失败：{errorMessage(previewError)}
+            </div>
+          ) : null}
+
+          {stale ? (
+            <div className="notice" data-testid="op-stale-hint" style={{ marginBottom: 10 }}>
+              影响范围已改变，旧预览已作废，请重新预演后再提交。
             </div>
           ) : null}
 
@@ -223,7 +334,10 @@ export function OperationDialog({
 
           {commitError ? (
             <div className="notice error" data-testid="op-commit-error" style={{ marginTop: 10 }}>
-              <div>提交失败：{errorMessage(commitError)}</div>
+              <div>
+                提交失败：{errorMessage(commitError)}
+                {preview === null ? "（计划已失效或关联变化，请重新预演）" : ""}
+              </div>
               {conflictsOf(commitError).map((item) => (
                 <div key={item.code}>
                   {item.code}：{item.message}
@@ -234,7 +348,13 @@ export function OperationDialog({
         </div>
         <div className="modal-foot">
           {!isShared ? (
-            <button type="button" className="btn sm" onClick={() => void runPreview()} disabled={previewing} data-testid="op-preview-button">
+            <button
+              type="button"
+              className="btn sm"
+              onClick={() => void runPreview()}
+              disabled={previewing || committing}
+              data-testid="op-preview-button"
+            >
               {previewing ? "预演中…" : "重新预演"}
             </button>
           ) : null}
@@ -246,10 +366,11 @@ export function OperationDialog({
             type="button"
             className="btn primary"
             onClick={() => void handleCommit()}
-            disabled={committing || !preview?.can_apply}
+            disabled={committing || !preview?.can_apply || previewSignature.current !== signature}
             data-testid="op-commit-button"
+            title={commitLabelText}
           >
-            {committing ? "提交中…" : confirmLabel}
+            {committing ? "提交中…" : commitLabelText}
           </button>
         </div>
       </div>

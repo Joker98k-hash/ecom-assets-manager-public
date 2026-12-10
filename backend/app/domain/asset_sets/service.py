@@ -38,6 +38,7 @@ from backend.app.domain.common import (
     display_name,
     new_id,
     normalize_asin,
+    normalize_key,
 )
 from backend.app.errors import BadRequest, Conflict, Invalid, NotFound
 
@@ -244,6 +245,14 @@ def set_summary(session: Session, image_set: ImageSet) -> dict[str, Any]:
         if item.type == AP_TYPE and item.device:
             ap_devices.append(item.device)
     modules = _active_modules(session, image_set.id)
+    # A+ 双端齐全按模块计算：整组 ap_devices 只能表示出现过哪些端
+    devices_by_module: dict[str, set[str]] = {}
+    for item in items:
+        if item.type == AP_TYPE and item.module_id and item.device:
+            devices_by_module.setdefault(item.module_id, set()).add(item.device)
+    complete_modules = sum(
+        1 for module in modules if {"pc", "mobile"} <= devices_by_module.get(module.id, set())
+    )
     asins = _scene_asins(session, image_set.id)
     cover_item = next((item for item in items if item.type == "main"), None) or (items[0] if items else None)
     return {
@@ -260,6 +269,8 @@ def set_summary(session: Session, image_set: ImageSet) -> dict[str, Any]:
         "is_unassigned": len(asins) == 0,
         "item_counts": counts,
         "ap_module_count": len(modules),
+        "ap_complete_module_count": complete_modules,
+        "ap_missing_module_count": len(modules) - complete_modules,
         "ap_devices": sorted(set(ap_devices)),
         "cover_asset_id": cover_item.asset_id if cover_item else None,
         "revision": image_set.revision,
@@ -527,9 +538,17 @@ def _materialize_target_set(
     scope: dict[str, Any],
     *,
     actor: str,
+    maps: dict[str, dict[str, str]] | None = None,
 ) -> ImageSet:
-    """split 时复制组内引用/A+ 模块并把指定 ASIN 转移到新组；返回后续操作的目标组。"""
+    """split 时复制组内引用/A+ 模块并把指定 ASIN 转移到新组；返回后续操作的目标组。
+
+    maps 回传「源 ID → 新 ID」映射，供 apply_* 在拆分后把负载里的源 item_id /
+    module_id 翻译成新组 ID（方案任务 1 第 5 点）。
+    """
     image_set: ImageSet = scope["context"]["set"]
+    if maps is not None:
+        maps.setdefault("item_map", {})
+        maps.setdefault("module_map", {})
     if not scope["split"]:
         return image_set
     scene = scope["context"]["scene"]
@@ -558,10 +577,15 @@ def _materialize_target_set(
         session.add(new_module)
         module_map[module.id] = new_module.id
     session.flush()
+    if maps is not None:
+        maps["module_map"] = dict(module_map)
+    item_map: dict[str, str] = {}
     for item in _active_items(session, image_set.id):
+        new_item_id = new_id()
+        item_map[item.id] = new_item_id
         session.add(
             ImageSetItem(
-                id=new_id(),
+                id=new_item_id,
                 image_set_id=new_set.id,
                 asset_id=item.asset_id,
                 type=item.type,
@@ -574,6 +598,9 @@ def _materialize_target_set(
                 removed_at=None,
             )
         )
+    session.flush()
+    if maps is not None:
+        maps["item_map"] = dict(item_map)
     moving = set(scope["affected_asins"])
     for row in _set_asins(session, image_set.id):
         if row.asin in moving:
@@ -702,13 +729,24 @@ def apply_attach(session: Session, payload: dict[str, Any], preconditions: dict[
     scope = _shared_scope(session, set_id, payload.get("shared_policy"), payload.get("selected_asins"), for_write=True)
     if not scope["can_apply"]:
         raise Conflict("SHARED_SCOPE_CONFLICT", "共享影响未明确", conflicts=scope["conflicts"])
-    target_set = _materialize_target_set(session, scope, actor=actor)
-    problems = _validate_attach_assets(session, target_set, payload["assets"])
+    id_maps: dict[str, dict[str, str]] = {}
+    target_set = _materialize_target_set(session, scope, actor=actor, maps=id_maps)
+    # 拆分后负载里的 module_id 仍指向源组模块，先按映射翻译成新组模块
+    assets_payload = [
+        {
+            **entry,
+            "module_id": id_maps["module_map"].get(entry["module_id"], entry["module_id"])
+            if entry.get("module_id")
+            else None,
+        }
+        for entry in payload["assets"]
+    ]
+    problems = _validate_attach_assets(session, target_set, assets_payload)
     if problems:
         raise Conflict("ATTACH_INVALID", "存在无法加入的素材", conflicts=problems)
     now = utcnow()
     created: list[dict[str, Any]] = []
-    for entry in payload["assets"]:
+    for entry in assets_payload:
         item_type = entry["type"]
         kwargs: dict[str, Any] = {}
         if item_type == AP_TYPE:
@@ -785,8 +823,11 @@ def apply_replace(session: Session, payload: dict[str, Any], preconditions: dict
     scope = _shared_scope(session, set_id, payload.get("shared_policy"), payload.get("selected_asins"), for_write=True)
     if not scope["can_apply"]:
         raise Conflict("SHARED_SCOPE_CONFLICT", "共享影响未明确", conflicts=scope["conflicts"])
-    target_set = _materialize_target_set(session, scope, actor=actor)
-    item = session.get(ImageSetItem, payload["item_id"])
+    id_maps: dict[str, dict[str, str]] = {}
+    target_set = _materialize_target_set(session, scope, actor=actor, maps=id_maps)
+    source_item_id = str(payload["item_id"])
+    # 拆分后 item_id 指向源组条目，按映射翻译为新组条目
+    item = session.get(ImageSetItem, id_maps["item_map"].get(source_item_id, source_item_id))
     if item is None or item.image_set_id != target_set.id or item.removed_at is not None:
         raise NotFound("ITEM_NOT_FOUND", "组内图片不存在或已移除", item_id=payload.get("item_id"))
     asset = _asset_or_404(session, payload["new_asset_id"])
@@ -804,6 +845,7 @@ def apply_replace(session: Session, payload: dict[str, Any], preconditions: dict
     )
     return {
         "set_id": target_set.id,
+        "new_set_id": target_set.id if scope["split"] else None,
         "item_id": item.id,
         "old_asset_id": old_asset_id,
         "new_asset_id": asset.id,
@@ -864,9 +906,15 @@ def apply_reorder(session: Session, payload: dict[str, Any], preconditions: dict
     scope = _shared_scope(session, set_id, payload.get("shared_policy"), payload.get("selected_asins"), for_write=True)
     if not scope["can_apply"]:
         raise Conflict("SHARED_SCOPE_CONFLICT", "共享影响未明确", conflicts=scope["conflicts"])
-    target_set = _materialize_target_set(session, scope, actor=actor)
+    id_maps: dict[str, dict[str, str]] = {}
+    target_set = _materialize_target_set(session, scope, actor=actor, maps=id_maps)
     ordered_items = payload.get("ordered_item_ids")
     ordered_modules = payload.get("ordered_module_ids")
+    # 拆分后负载里的 ID 指向源组，先翻译为新组 ID 再比对范围
+    if ordered_items is not None:
+        ordered_items = [id_maps["item_map"].get(item_id, item_id) for item_id in ordered_items]
+    if ordered_modules is not None:
+        ordered_modules = [id_maps["module_map"].get(module_id, module_id) for module_id in ordered_modules]
     if ordered_items is not None:
         item_type = payload["type"]
         items = _active_items(session, target_set.id, item_type)
@@ -937,14 +985,16 @@ def apply_remove_items(session: Session, payload: dict[str, Any], preconditions:
     scope = _shared_scope(session, set_id, payload.get("shared_policy"), payload.get("selected_asins"), for_write=True)
     if not scope["can_apply"]:
         raise Conflict("SHARED_SCOPE_CONFLICT", "共享影响未明确", conflicts=scope["conflicts"])
-    target_set = _materialize_target_set(session, scope, actor=actor)
+    id_maps: dict[str, dict[str, str]] = {}
+    target_set = _materialize_target_set(session, scope, actor=actor, maps=id_maps)
+    item_ids = [id_maps["item_map"].get(item_id, item_id) for item_id in payload["item_ids"]]
     scene = scope["context"]["scene"]
     product = scope["context"]["product"]
     now = utcnow()
     removed: list[str] = []
     for item in session.execute(
         select(ImageSetItem).where(
-            ImageSetItem.id.in_(payload["item_ids"]), ImageSetItem.image_set_id == target_set.id
+            ImageSetItem.id.in_(item_ids), ImageSetItem.image_set_id == target_set.id
         )
     ).scalars():
         if item.removed_at is not None:
@@ -1172,7 +1222,13 @@ def apply_ap_module(session: Session, payload: dict[str, Any], preconditions: di
     )
     if not scope["can_apply"]:
         raise Conflict("SHARED_SCOPE_CONFLICT", "共享影响未明确", conflicts=scope["conflicts"])
-    target_set = _materialize_target_set(session, scope, actor=actor)
+    id_maps: dict[str, dict[str, str]] = {}
+    target_set = _materialize_target_set(session, scope, actor=actor, maps=id_maps)
+    target_module_id = (
+        id_maps["module_map"].get(payload["module_id"], payload["module_id"])
+        if payload.get("module_id")
+        else ""
+    )
     now = utcnow()
     if action == "create":
         module = ApModule(
@@ -1187,14 +1243,14 @@ def apply_ap_module(session: Session, payload: dict[str, Any], preconditions: di
         session.flush()
         result: dict[str, Any] = {"module_id": module.id, "set_id": target_set.id, "title": module.title}
     elif action == "rename":
-        module = session.get(ApModule, payload["module_id"])
+        module = session.get(ApModule, target_module_id)
         if module is None or module.removed_at is not None or module.image_set_id != target_set.id:
             raise NotFound("MODULE_NOT_FOUND", "A+ 模块不存在")
         module.title = display_name(payload.get("title", ""))[:120]
         module.updated_at = now
         result = {"module_id": module.id, "set_id": target_set.id, "title": module.title}
     elif action == "remove":
-        module = session.get(ApModule, payload["module_id"])
+        module = session.get(ApModule, target_module_id)
         if module is None or module.removed_at is not None or module.image_set_id != target_set.id:
             raise NotFound("MODULE_NOT_FOUND", "A+ 模块不存在")
         scene = scope["context"]["scene"]
@@ -1600,6 +1656,7 @@ def register_operations() -> None:
         preview_fn, apply_fn = _bind(action, preview_asin, apply_asin)
         register_operation(f"asin.{action}", preview_fn, apply_fn)
     register_operation("asset.set_status", preview_asset_status, apply_asset_status)
+    register_operation("asset_set.attach_batch", preview_attach_batch, apply_attach_batch)
 
 
 def unregister_operations_for_tests() -> None:  # pragma: no cover
@@ -1607,3 +1664,317 @@ def unregister_operations_for_tests() -> None:  # pragma: no cover
 
 
 _ = (json_loads, Invalid)
+
+
+# ---------------------------------------------------------------- attach_batch
+
+
+BATCH_TARGET_KINDS = {"existing_set", "new_set", "new_scene"}
+
+
+def _batch_target(session: Session, payload: dict[str, Any]) -> tuple[dict[str, Any], Any, Any, Any, list[dict[str, Any]]]:
+    """解析并校验三种目标形态，返回 (info, scene, product, image_set, conflicts)。"""
+    target = payload.get("target") or {}
+    kind = target.get("kind")
+    conflicts: list[dict[str, Any]] = []
+    info: dict[str, Any] = {"kind": kind}
+    scene = product = image_set = None
+    if kind not in BATCH_TARGET_KINDS:
+        conflicts.append({"code": "INVALID_TARGET", "message": "target.kind 只能是 existing_set/new_set/new_scene"})
+        return info, scene, product, image_set, conflicts
+    if kind == "existing_set":
+        set_id = target.get("set_id")
+        if not set_id:
+            conflicts.append({"code": "TARGET_REQUIRED", "message": "existing_set 需要 set_id"})
+        else:
+            image_set = session.get(ImageSet, set_id)
+            if image_set is None:
+                conflicts.append({"code": "SET_NOT_FOUND", "message": "目标素材组不存在"})
+            else:
+                scene = session.get(Scene, image_set.scene_id)
+                product = session.get(Product, scene.sku_id) if scene else None
+                info.update({"set_id": image_set.id, "scene_id": scene.id, "scene_name": scene.name})
+                info["sku_code"] = product.sku_code if product else ""
+        for extra in ("scene_id", "sku_id", "scene_name"):
+            if target.get(extra):
+                conflicts.append({"code": "TARGET_EXCLUSIVE", "message": "existing_set 不能同时指定新建字段"})
+    elif kind == "new_set":
+        scene = session.get(Scene, target.get("scene_id") or "")
+        if scene is None:
+            conflicts.append({"code": "SCENE_NOT_FOUND", "message": "目标场景不存在"})
+        else:
+            product = session.get(Product, scene.sku_id)
+            info.update({"scene_id": scene.id, "scene_name": scene.name, "new_set": True})
+            info["sku_code"] = product.sku_code if product else ""
+    else:  # new_scene
+        product = session.get(Product, target.get("sku_id") or "")
+        name = display_name(str(target.get("scene_name") or ""))
+        if product is None:
+            conflicts.append({"code": "PRODUCT_NOT_FOUND", "message": "目标 SKU 不存在"})
+        elif not name:
+            conflicts.append({"code": "SCENE_NAME_REQUIRED", "message": "新场景需要名称"})
+        else:
+            existing = session.execute(
+                select(Scene).where(Scene.sku_id == product.id, Scene.name_key == normalize_key(name))
+            ).scalar_one_or_none()
+            if existing is not None:
+                info["existing_scene"] = {"id": existing.id, "name": existing.name}
+                conflicts.append(
+                    {
+                        "code": "SCENE_EXISTS",
+                        "message": f"同一 SKU 下已有同名场景「{existing.name}」，请确认使用已有场景还是换名",
+                    }
+                )
+        info.update(
+            {
+                "sku_id": product.id if product else "",
+                "sku_code": product.sku_code if product else "",
+                "new_scene": True,
+                "new_set": True,
+            }
+        )
+    return info, scene, product, image_set, conflicts
+
+
+def _batch_modules(session: Session, payload: dict[str, Any], set_id: str | None) -> tuple[dict[str, dict], list[dict], list[dict]]:
+    """校验新模块与已有模块引用，返回 (key→描述, 新模块列表, conflicts)。"""
+    conflicts: list[dict[str, Any]] = []
+    new_modules = payload.get("new_modules") or []
+    keys: dict[str, dict] = {}
+    created: list[dict] = []
+    for entry in new_modules:
+        key = str(entry.get("key") or "").strip()
+        title = display_name(str(entry.get("title") or ""))
+        if not key:
+            conflicts.append({"code": "MODULE_KEY_REQUIRED", "message": "新模块需要 key"})
+            continue
+        if key in keys:
+            conflicts.append({"code": "DUPLICATE_MODULE_KEY", "message": f"新模块 key 重复：{key}"})
+            continue
+        if not title:
+            conflicts.append({"code": "MODULE_TITLE_REQUIRED", "message": f"新模块 {key} 需要标题"})
+            continue
+        keys[key] = {"key": key, "title": title}
+        created.append({"key": key, "title": title})
+
+    used_ids: set[str] = set()
+    used_keys: set[str] = set()
+    positions: set[tuple[str, str]] = set()
+    for entry in payload.get("assets") or []:
+        if entry.get("type") != AP_TYPE:
+            continue
+        device = entry.get("device")
+        module_id = entry.get("module_id")
+        module_key = entry.get("module_key")
+        if device not in {"pc", "mobile"}:
+            conflicts.append({"code": "INVALID_DEVICE", "message": "A+ 行必须指定 device=pc/mobile"})
+            continue
+        if bool(module_id) == bool(module_key):
+            conflicts.append({"code": "MODULE_REF_REQUIRED", "message": "A+ 行必须在 module_id 与 module_key 中二选一"})
+            continue
+        if module_key:
+            if module_key not in keys:
+                conflicts.append({"code": "UNKNOWN_MODULE_KEY", "message": f"未声明的新模块 key：{module_key}"})
+            used_keys.add(str(module_key))
+            position_key = (f"key:{module_key}", str(device))
+        else:
+            if set_id is None:
+                conflicts.append({"code": "MODULE_NOT_FOUND", "message": "新建目标不能引用已有模块 ID"})
+                continue
+            module = session.get(ApModule, str(module_id))
+            if module is None or module.image_set_id != set_id or module.removed_at is not None:
+                conflicts.append({"code": "INVALID_MODULE", "message": "A+ 模块不属于目标组或已删除"})
+                continue
+            used_ids.add(str(module_id))
+            position_key = (f"id:{module_id}", str(device))
+        if position_key in positions:
+            conflicts.append({"code": "DUPLICATE_AP_POSITION", "message": "同一模块同一端在本次提交中重复"})
+        positions.add(position_key)
+
+    for key in keys:
+        if key not in used_keys:
+            conflicts.append({"code": "UNUSED_MODULE_KEY", "message": f"新模块 {key} 没有任何图片使用"})
+    return keys, created, conflicts
+
+
+def preview_attach_batch(session: Session, payload: dict[str, Any], actor: str) -> dict[str, Any]:
+    info, _scene, _product, image_set, conflicts = _batch_target(session, payload)
+    assets = payload.get("assets") or []
+    if not assets:
+        conflicts.append({"code": "ASSETS_REQUIRED", "message": "至少需要一张图片"})
+    _keys, created_modules, module_conflicts = _batch_modules(session, payload, image_set.id if image_set else None)
+    conflicts.extend(module_conflicts)
+
+    affected: list[str] = []
+    unchanged: list[str] = []
+    split = False
+    if image_set is not None:
+        scope = _shared_scope(
+            session, image_set.id, payload.get("shared_policy"), payload.get("selected_asins"), for_write=True
+        )
+        conflicts.extend(scope["conflicts"])
+        affected = scope["affected_asins"]
+        unchanged = scope["other_asins_unchanged"]
+        split = scope["split"]
+
+    asset_ids = [str(entry.get("asset_id") or "") for entry in assets]
+    found = {
+        asset.id
+        for asset in session.execute(select(Asset).where(Asset.id.in_(asset_ids))).scalars()
+    } if asset_ids else set()
+    for asset_id in asset_ids:
+        if asset_id not in found:
+            conflicts.append({"code": "ASSET_NOT_FOUND", "message": "素材不存在", "asset_id": asset_id})
+
+    placement = [
+        {
+            "asset_id": entry.get("asset_id"),
+            "type": entry.get("type"),
+            "device": entry.get("device"),
+            "module_key": entry.get("module_key"),
+            "module_id": entry.get("module_id"),
+        }
+        for entry in assets
+    ]
+    return {
+        "can_apply": not conflicts,
+        "changes": len(assets),
+        "affected_asins": affected,
+        "other_asins_unchanged": unchanged,
+        "split_required": split,
+        "conflicts": conflicts,
+        "target": info,
+        "new_modules": created_modules,
+        "placement": placement,
+        "_preconditions": {
+            **_preconditions(payload, image_set.id if image_set else ""),
+            **({"expected_revisions": payload["expected_revisions"]} if payload.get("expected_revisions") else {}),
+        },
+    }
+
+
+def apply_attach_batch(session: Session, payload: dict[str, Any], preconditions: dict[str, Any], actor: str) -> dict[str, Any]:
+    _verify_revisions(session, preconditions)
+    info, scene, product, image_set, conflicts = _batch_target(session, payload)
+    if conflicts:
+        raise Conflict("INVALID_TARGET", "目标不合法", conflicts=conflicts)
+    assets = payload["assets"]
+    _keys, _created, module_conflicts = _batch_modules(session, payload, image_set.id if image_set else None)
+    if module_conflicts:
+        raise Conflict("INVALID_BATCH", "提交内容不合法", conflicts=module_conflicts)
+
+    now = utcnow()
+    created_objects: dict[str, Any] = {}
+    new_set_id: str | None = None
+
+    if info["kind"] == "existing_set":
+        scope = _shared_scope(
+            session, image_set.id, payload.get("shared_policy"), payload.get("selected_asins"), for_write=True
+        )
+        if not scope["can_apply"]:
+            raise Conflict("SHARED_SCOPE_CONFLICT", "共享影响未明确", conflicts=scope["conflicts"])
+        target_set = _materialize_target_set(session, scope, actor=actor)
+        if scope["split"]:
+            new_set_id = target_set.id
+        affected = scope["affected_asins"]
+        unchanged = scope["other_asins_unchanged"]
+    else:
+        if info["kind"] == "new_scene":
+            scene = Scene(
+                id=new_id(),
+                sku_id=product.id,
+                name=display_name(str(payload["target"].get("scene_name") or "")),
+                name_key=normalize_key(display_name(str(payload["target"].get("scene_name") or ""))),
+                note="",
+                sort_order=_next_scene_order(session, product.id),
+                created_at=now,
+                updated_at=now,
+            )
+            session.add(scene)
+            session.flush()
+            created_objects["scene"] = {"id": scene.id, "name": scene.name}
+        target_set = ImageSet(
+            id=new_id(),
+            scene_id=scene.id,
+            optional_label=(str(payload["target"].get("label") or "").strip() or None),
+            revision=1,
+            created_at=now,
+            updated_at=now,
+        )
+        session.add(target_set)
+        session.flush()
+        created_objects["set"] = {"id": target_set.id}
+        affected, unchanged = [], []
+
+    module_ids: dict[str, str] = {}
+    for entry in payload.get("new_modules") or []:
+        module = ApModule(
+            id=new_id(),
+            image_set_id=target_set.id,
+            title=display_name(str(entry.get("title") or ""))[:120],
+            sort_order=_next_module_order(session, target_set.id),
+            created_at=now,
+            updated_at=now,
+        )
+        session.add(module)
+        session.flush()
+        module_ids[str(entry["key"])] = module.id
+    if module_ids:
+        created_objects["modules"] = [{"key": key, "id": value} for key, value in module_ids.items()]
+
+    created_items: list[dict[str, Any]] = []
+    ordered: dict[str, int] = {}
+    changed_assets: list[str] = []
+    for entry in assets:
+        item_type = entry["type"]
+        if item_type == AP_TYPE:
+            module_id = module_ids.get(str(entry.get("module_key") or "")) or str(entry.get("module_id"))
+            kwargs: dict[str, Any] = {"sort_order": None, "module_id": module_id, "device": entry["device"]}
+        else:
+            if item_type not in ordered:
+                ordered[item_type] = _next_normal_order(session, target_set.id, item_type)
+            kwargs = {"sort_order": ordered[item_type]}
+            ordered[item_type] += 1
+        item = ImageSetItem(
+            id=new_id(),
+            image_set_id=target_set.id,
+            asset_id=str(entry["asset_id"]),
+            type=item_type,
+            title=str(entry.get("title") or "")[:200],
+            created_at=now,
+            updated_at=now,
+            **kwargs,
+        )
+        session.add(item)
+        session.flush()
+        created_items.append({"id": item.id, "asset_id": item.asset_id, "type": item.type, "device": item.device})
+        asset = session.get(Asset, item.asset_id)
+        if asset is not None and asset.status == "unclassified":
+            asset.status = "library"
+            asset.updated_at = now
+            changed_assets.append(asset.id)
+
+    bump_revision(target_set)
+    audit(
+        session,
+        actor=actor,
+        channel="web",
+        operation="asset_set.attach_batch",
+        target={"set_id": target_set.id, "kind": info["kind"]},
+        change={"items": created_items, "new_modules": len(module_ids), "assets_library": changed_assets},
+    )
+    session.flush()
+    return {
+        "set_id": target_set.id,
+        "new_set_id": new_set_id,
+        "affected_asins": affected,
+        "other_asins_unchanged": unchanged,
+        "created": created_items,
+        "created_objects": created_objects,
+        "assets_status_changed": changed_assets,
+    }
+
+
+def _next_scene_order(session: Session, sku_id: str) -> int:
+    value = session.execute(select(func.max(Scene.sort_order)).where(Scene.sku_id == sku_id)).scalar()
+    return int(value or 0) + 1

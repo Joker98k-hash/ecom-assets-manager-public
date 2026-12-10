@@ -220,3 +220,38 @@ def test_export_path_traversal_protection(settings) -> None:
         assert exc.code == "UNSAFE_STORAGE_PATH"
     else:  # pragma: no cover
         raise AssertionError("越界存储路径必须被拒绝")
+
+def test_ap_stitch_double_submit_returns_same_job(client, factories) -> None:
+    """同一组同一端重复提交长图任务：返回同一 job，避免重复生成文件。"""
+    from backend.tests.conftest import assert_ok
+
+    _product, scene = factories.product_scene(sku="000530", name="长图幂等产品")
+    image_set = assert_ok(client.post("/api/v1/image-sets", json={"scene_id": scene.id}))
+    asset = factories.asset("A+PC.png")
+
+    created = assert_ok(
+        client.post(
+            "/api/v1/operations/preview",
+            json={"operation": "ap_module.create", "payload": {"set_id": image_set["id"], "title": "模块"}},
+        )
+    )
+    assert_ok(client.post(f"/api/v1/operations/{created['plan_id']}/commit", json={"confirm": True}))
+    module_id = assert_ok(client.get(f"/api/v1/image-sets/{image_set['id']}"))["ap_modules"][0]["id"]
+
+    attach = assert_ok(
+        client.post(
+            "/api/v1/operations/preview",
+            json={
+                "operation": "asset_set.attach",
+                "payload": {
+                    "set_id": image_set["id"],
+                    "assets": [{"asset_id": asset.id, "type": "ap", "module_id": module_id, "device": "pc"}],
+                },
+            },
+        )
+    )
+    assert_ok(client.post(f"/api/v1/operations/{attach['plan_id']}/commit", json={"confirm": True}))
+
+    first = assert_ok(client.post("/api/v1/exports/ap-stitch", json={"set_id": image_set["id"], "device": "pc"}))
+    second = assert_ok(client.post("/api/v1/exports/ap-stitch", json={"set_id": image_set["id"], "device": "pc"}))
+    assert first["id"] == second["id"], (first, second)

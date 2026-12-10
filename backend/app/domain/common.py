@@ -247,3 +247,28 @@ def find_or_create_category(session: Session, name: str) -> Any:
     session.add(row)
     session.flush()
     return row
+
+
+SAVED_FILTER_KEYS = ("categoryId", "skuId", "sceneId", "asin", "asinState")
+MAX_SAVED_FILTERS = 20
+
+
+def validate_saved_filters(value: Any) -> list[dict[str, str]]:
+    """保存的筛选视图：最多 20 条，字段均为字符串，名称必填。"""
+    if not isinstance(value, list):
+        raise Invalid("INVALID_SAVED_FILTERS", "saved_filters 必须是数组")
+    if len(value) > MAX_SAVED_FILTERS:
+        raise Invalid("INVALID_SAVED_FILTERS", f"最多保存 {MAX_SAVED_FILTERS} 个筛选视图")
+    result: list[dict[str, str]] = []
+    for entry in value:
+        if not isinstance(entry, dict):
+            raise Invalid("INVALID_SAVED_FILTERS", "每个筛选视图必须是对象")
+        name = str(entry.get("name") or "").strip()
+        if not name:
+            raise Invalid("INVALID_SAVED_FILTERS", "筛选视图需要名称")
+        row = {"id": str(entry.get("id") or "").strip() or new_id(), "name": name[:40]}
+        for key in SAVED_FILTER_KEYS:
+            raw = entry.get(key, "")
+            row[key] = str(raw or "").strip()[:64]
+        result.append(row)
+    return result

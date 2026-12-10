@@ -424,14 +424,14 @@ export function AssetLibraryView({
         <AttachDialog
           products={productsForFilter}
           scenes={filterOptions.data?.scenes ?? []}
-          existingAssets={[...selection].map((assetId) => ({ asset_id: assetId, type: "extra" as const }))}
+          existingAssets={[...selection].map((assetId) => ({ asset_id: assetId }))}
           onClose={() => setClassifyOpen(false)}
           onReady={(prepared) => {
             setClassifyOpen(false);
             setPendingOp({
-              operation: "asset_set.attach",
-              payload: { set_id: prepared.setId, assets: prepared.assets },
-              title: "将已选素材归类到素材组",
+              operation: prepared.operation,
+              payload: prepared.payload,
+              title: prepared.title,
               sharedAsins: prepared.asins,
             });
           }}
