@@ -777,3 +777,37 @@ ruff：All checks passed
 E2E：npm run test:e2e -- workspace.spec.ts → 3 passed
 ruff：All checks passed
 ```
+
+## 29. 采纳外部补丁（v0.3.2）
+
+外部补丁 `ecom-assets-v0.3.1-ux-fixes.patch` 评审后**部分采纳**：
+
+| 采纳 | 说明 |
+|---|---|
+| `product.delete` 操作 | `products/service.py` 新增 `preview/apply_delete_product` 与删除范围计算，`operations.py` 注册 |
+| 回收站批量永久删除 | `TrashPage` 支持整页选择、批量删除、确认弹窗 |
+| 产品资料删除入口 | `ProductGrid` / `ProductSheetPage` 增加删除按钮 |
+| SkuPicker 改进 | inline 模式与标签处理 |
+| 相关测试与文档 | 后端 2 个用例、前端 1 个用例 |
+
+| 拒绝 | 原因 |
+|---|---|
+| `purge.py` 改为“只删记录” | 与用户确认口径「连文件一起删」冲突 |
+| `AttachDialog` 整包重写 | 与既有预览绑定/提交流程不兼容，补丁自带 E2E 失败 |
+| 补丁新增的 E2E 用例 | 上述不兼容导致 `attach-op-dialog` 不关闭 |
+| `uv.lock` 变更 | 仅版本行差异，保留我方 |
+
+### 额外修正
+
+- `purge_assets` 的 `files_kept` 由常量 `True` 改为按实际删除结果计算（此前语义失真）；
+- 补丁自带的 `test_bulk_purge_keeps_original_bytes...` 改为
+  `test_bulk_purge_deletes_files_and_skips_library_assets`，断言原图被删除、未入回收站的素材不受影响。
+
+### 实测
+
+```
+后端：uv run --frozen pytest -q → 193 passed, 0 failed
+前端：npm run test → 35 passed；npm run build → ✓ built
+E2E：npm run test:e2e -- workspace.spec.ts → 3 passed
+ruff：All checks passed
+```

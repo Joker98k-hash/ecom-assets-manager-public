@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from sqlalchemy import case, func, or_, select
+from sqlalchemy import case, func, or_, select, update
 from sqlalchemy.orm import Session
 
 from backend.app.db.models import (
@@ -14,8 +14,11 @@ from backend.app.db.models import (
     ImageSet,
     ImageSetAsin,
     ImageSetItem,
+    ImportBatchRow,
     Product,
     Scene,
+    SourceRecord,
+    SyncConflict,
 )
 from backend.app.domain.common import (
     audit,
@@ -26,7 +29,7 @@ from backend.app.domain.common import (
     find_or_create_category,
     normalize_sku,
 )
-from backend.app.errors import Conflict, NotFound
+from backend.app.errors import BadRequest, Conflict, NotFound
 
 
 def escape_like(value: str) -> str:
@@ -236,6 +239,78 @@ def rename_sku(
     )
     commit_now(session)
     return {"sku_id": product.id, "sku_code": product.sku_code, "old_sku": old, "changed": True}
+
+
+def _deletion_scope(session: Session, product: Product) -> tuple[list[Scene], list[dict[str, Any]]]:
+    scenes = list(session.scalars(select(Scene).where(Scene.sku_id == product.id).order_by(Scene.id)))
+    set_count = session.scalar(
+        select(func.count())
+        .select_from(ImageSet)
+        .join(Scene, ImageSet.scene_id == Scene.id)
+        .where(Scene.sku_id == product.id)
+    )
+    conflicts: list[dict[str, Any]] = []
+    if set_count:
+        conflicts.append({
+            "code": "PRODUCT_HAS_IMAGE_SETS",
+            "message": f"该产品有 {set_count} 个素材组。请先在工作台处理这些素材组，再删除产品。",
+        })
+    source = session.scalar(select(SourceRecord.sku_id).where(SourceRecord.sku_id == product.id).limit(1))
+    sync_conflict = session.scalar(select(SyncConflict.id).where(SyncConflict.sku_id == product.id).limit(1))
+    if source or sync_conflict:
+        conflicts.append({"code": "PRODUCT_LINKED_TO_SOURCE", "message": "该产品仍有关联的同步记录。"})
+    return scenes, conflicts
+
+
+def preview_delete_product(session: Session, payload: dict[str, Any], actor: str) -> dict[str, Any]:
+    sku_id = payload.get("sku_id")
+    if not isinstance(sku_id, str) or not sku_id:
+        raise BadRequest("BAD_REQUEST", "sku_id 必填")
+    product = get_product_or_404(session, sku_id)
+    revision = payload.get("expected_revision")
+    if revision is not None and (type(revision) is not int or revision < 1):
+        raise BadRequest("BAD_REQUEST", "expected_revision 必须为正整数")
+    check_revision(product, revision, what="产品资料")
+    scenes, conflicts = _deletion_scope(session, product)
+    can_apply = not conflicts
+    if can_apply:
+        empty_scenes = f"和 {len(scenes)} 个空场景" if scenes else ""
+        conflicts.append({
+            "code": "PRODUCT_DELETE_WARNING",
+            "severity": "warning",
+            "message": f"将删除「{product.product_name}」{empty_scenes}。原图保留，产品资料可重新导入。",
+        })
+    return {
+        "can_apply": can_apply,
+        "changes": int(can_apply),
+        "conflicts": conflicts,
+        "_preconditions": {"sku_id": sku_id, "revision": product.revision, "scene_ids": [scene.id for scene in scenes]},
+    }
+
+
+def apply_delete_product(
+    session: Session, payload: dict[str, Any], preconditions: dict[str, Any], actor: str
+) -> dict[str, Any]:
+    product = get_product_or_404(session, payload["sku_id"])
+    check_revision(product, preconditions["revision"], what="产品资料")
+    scenes, conflicts = _deletion_scope(session, product)
+    if conflicts:
+        raise Conflict(conflicts[0]["code"], conflicts[0]["message"])
+    if [scene.id for scene in scenes] != preconditions["scene_ids"]:
+        raise Conflict("PRODUCT_SCENES_CHANGED", "产品场景已变更，请重新核对删除范围。")
+
+    # 保留导入记录的原始数据及变更快照。旧预览尝试更新时会报告 IMPORT_STALE。
+    session.execute(
+        update(ImportBatchRow).where(ImportBatchRow.matched_sku_id == product.id).values(matched_sku_id=None)
+    )
+    for scene in scenes:
+        session.delete(scene)
+    session.flush()
+    result = {"sku_id": product.id, "sku_code": product.sku_code, "product_name": product.product_name,
+              "deleted_scenes": len(scenes)}
+    session.delete(product)
+    session.flush()
+    return result
 
 
 def count_products(session: Session) -> int:

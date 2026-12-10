@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 
 export interface SkuPickerItem {
   id: string;
@@ -11,7 +11,7 @@ interface SkuPickerProps {
   onSelect: (item: SkuPickerItem) => void;
   label?: string;
   placeholder?: string;
-  maxResults?: number;
+  inline?: boolean;
   /** 已选 SKU 的展示文案（例：「E2E001 · E2E产品甲」），配合 onClear 使用。 */
   selectedLabel?: string | null;
   onClear?: () => void;
@@ -33,7 +33,7 @@ export function SkuPicker({
   onSelect,
   label = "",
   placeholder = "输入 SKU 或产品名定位",
-  maxResults = 200,
+  inline = false,
   selectedLabel,
   onClear,
   inputTestId = "sku-picker-input",
@@ -43,35 +43,42 @@ export function SkuPicker({
   const [open, setOpen] = useState(false);
   const [editing, setEditing] = useState(false);
   const [highlight, setHighlight] = useState(0);
+  const listRef = useRef<HTMLUListElement | null>(null);
+  const listId = `${wrapTestId}-options`;
 
   const collapsible = typeof onClear === "function";
 
-  const { results, truncated, matched } = useMemo(() => {
+  const results = useMemo(() => {
     const term = query.trim().toLowerCase();
-    const filtered = term
+    return term
       ? items.filter((item) =>
           `${item.sku_code} ${item.product_name}`.toLowerCase().includes(term),
         )
       : items;
-    return {
-      results: filtered.slice(0, maxResults),
-      truncated: filtered.length > maxResults,
-      matched: filtered.length,
-    };
-  }, [items, query, maxResults]);
+  }, [items, query]);
 
   const choose = (item: SkuPickerItem) => {
     onSelect(item);
     setQuery("");
+    setHighlight(0);
     setOpen(false);
     setEditing(false);
   };
 
   const activeIndex = Math.min(highlight, Math.max(results.length - 1, 0));
   const showInput = !collapsible || !selectedLabel || editing;
+  useEffect(() => {
+    const list = listRef.current;
+    const activeItem = list?.querySelector('[aria-selected="true"]');
+    if (!list || !activeItem) return;
+    const option = activeItem.getBoundingClientRect();
+    const visible = list.getBoundingClientRect();
+    if (option.bottom > visible.bottom) list.scrollTop += option.bottom - visible.bottom;
+    if (option.top < visible.top) list.scrollTop -= visible.top - option.top;
+  }, [activeIndex, open, results]);
 
   return (
-    <div className="sku-picker" data-testid={wrapTestId}>
+    <div className={`sku-picker${inline ? " sku-picker-inline" : ""}`} data-testid={wrapTestId}>
       {label ? (
         <label className="sku-picker-label" htmlFor={`${wrapTestId}-input`}>
           {label}
@@ -80,7 +87,7 @@ export function SkuPicker({
       <div className="sku-picker-box">
         {selectedLabel && !editing ? (
           <span className="sku-selected" data-testid="sku-selected">
-            <span className="mono">{selectedLabel}</span>
+            <span className="sku-selected-text">{selectedLabel}</span>
             <button
               type="button"
               className="sku-selected-clear"
@@ -102,23 +109,32 @@ export function SkuPicker({
             placeholder={placeholder}
             value={query}
             autoComplete="off"
+            autoFocus={inline && editing}
+            role="combobox"
+            aria-label={label || "搜索 SKU 或产品名称"}
+            aria-autocomplete="list"
+            aria-expanded={open}
+            aria-controls={open ? listId : undefined}
+            aria-activedescendant={open && results.length ? `${listId}-${activeIndex}` : undefined}
             onChange={(event) => {
               setQuery(event.target.value);
               setHighlight(0);
               setOpen(true);
             }}
             onFocus={() => setOpen(true)}
+            onClick={() => setOpen(true)}
             onBlur={() => {
-              window.setTimeout(() => setOpen(false), 120);
+              if (!inline) window.setTimeout(() => setOpen(false), 120);
             }}
             onKeyDown={(event) => {
               if (event.key === "ArrowDown") {
                 event.preventDefault();
-                setHighlight((current) => Math.min(current + 1, results.length - 1));
+                if (!open) setOpen(true);
+                else setHighlight((current) => Math.min(current + 1, Math.max(0, results.length - 1)));
               } else if (event.key === "ArrowUp") {
                 event.preventDefault();
                 setHighlight((current) => Math.max(current - 1, 0));
-              } else if (event.key === "Enter" && results[activeIndex]) {
+              } else if (event.key === "Enter" && open && results[activeIndex]) {
                 event.preventDefault();
                 choose(results[activeIndex]);
               } else if (event.key === "Escape") {
@@ -128,8 +144,9 @@ export function SkuPicker({
             }}
           />
         ) : null}
+        {inline && open && results.length > 0 ? <span className="small muted">{results.length} 个 SKU</span> : null}
         {open ? (
-          <ul className="sku-picker-list" role="listbox" aria-label="SKU 候选">
+          <ul id={listId} ref={listRef} className="sku-picker-list" role="listbox" aria-label={`SKU 候选，共 ${results.length} 项`}>
             {results.length === 0 ? (
               <li className="sku-picker-empty">没有匹配的 SKU</li>
             ) : (
@@ -137,7 +154,9 @@ export function SkuPicker({
                 <li key={item.id}>
                   <button
                     type="button"
+                    id={`${listId}-${index}`}
                     role="option"
+                    tabIndex={-1}
                     aria-selected={index === activeIndex}
                     className={`sku-picker-option${index === activeIndex ? " active" : ""}`}
                     onMouseDown={(event) => event.preventDefault()}
@@ -149,11 +168,6 @@ export function SkuPicker({
                 </li>
               ))
             )}
-            {truncated ? (
-              <li className="sku-picker-empty">
-                共 {matched} 项，仅显示前 {maxResults} 项，请输入关键字缩小范围
-              </li>
-            ) : null}
           </ul>
         ) : null}
       </div>

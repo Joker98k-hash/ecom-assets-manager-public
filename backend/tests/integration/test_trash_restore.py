@@ -111,3 +111,25 @@ def test_asset_delete_protection_and_restore(client, factories) -> None:
     restored = assert_ok(client.get(f"/api/v1/assets/{asset.id}"))
     assert restored["status"] == "library"
     apply_op(client, "asset_set.attach", {"set_id": image_set["id"], "assets": [{"asset_id": asset.id, "type": "main"}]})
+
+
+def test_bulk_purge_deletes_files_and_skips_library_assets(client, factories, settings) -> None:
+    first = factories.asset_with_file("回收站一.png", color=(90, 110, 120))
+    second = factories.asset_with_file("回收站二.png", color=(120, 110, 90))
+    active = factories.asset_with_file("素材库保留.png", color=(100, 95, 110))
+    paths = {asset.id: settings.root / asset.storage_key for asset in (first, second, active)}
+    active_bytes = paths[active.id].read_bytes()
+    for asset in (first, second):
+        assert_ok(client.post(f"/api/v1/assets/{asset.id}/trash"))
+
+    result = assert_ok(client.post("/api/v1/assets/purge", json={"asset_ids": [first.id, active.id, second.id]}))
+    assert {item["asset_id"] for item in result["deleted"]} == {first.id, second.id}
+    assert [(item["asset_id"], item["code"]) for item in result["skipped"]] == [(active.id, "NOT_IN_TRASH")]
+    # 用户确认口径：永久删除连原图一起删（不在别处复用时）
+    assert result["files_kept"] is False
+    assert not paths[first.id].exists()
+    assert not paths[second.id].exists()
+    assert paths[active.id].read_bytes() == active_bytes
+    assert client.get(f"/api/v1/assets/{first.id}").status_code == 404
+    assert client.get(f"/api/v1/assets/{second.id}").status_code == 404
+    assert client.get(f"/api/v1/assets/{active.id}").status_code == 200

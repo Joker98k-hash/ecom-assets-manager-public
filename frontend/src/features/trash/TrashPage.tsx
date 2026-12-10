@@ -3,6 +3,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { apiRequest, errorMessage } from "../../api/client";
 import type { OperationCommit, Page, TrashEntry } from "../../api/types";
 import { useAuth } from "../../auth/AuthProvider";
+import { Modal } from "../../components/Modal";
 import { OperationDialog } from "../../components/OperationDialog";
 import { useToast } from "../../components/Toast";
 import { ENTITY_TYPE_LABELS, formatTime } from "../../lib/labels";
@@ -11,6 +12,11 @@ interface PendingOp {
   title: string;
   operation: string;
   payload: Record<string, unknown>;
+}
+
+interface PurgeResult {
+  deleted: { asset_id: string }[];
+  skipped: { asset_id: string; message: string }[];
 }
 
 function contextText(entry: TrashEntry): string {
@@ -40,6 +46,10 @@ export function TrashPage() {
   const [entityType, setEntityType] = useState("");
   const [offset, setOffset] = useState(0);
   const [pendingOp, setPendingOp] = useState<PendingOp | null>(null);
+  const [selected, setSelected] = useState<Set<string>>(new Set());
+  const [pendingPurge, setPendingPurge] = useState<TrashEntry[] | null>(null);
+  const [purging, setPurging] = useState(false);
+  const [purgeErrors, setPurgeErrors] = useState<string[]>([]);
   const limit = 50;
 
   const trashQuery = useQuery({
@@ -54,6 +64,47 @@ export function TrashPage() {
 
   const entries = trashQuery.data?.items ?? [];
   const total = trashQuery.data?.total ?? 0;
+  const assetsOnPage = entries.filter((entry) => entry.entity_type === "asset");
+  const picked = assetsOnPage.filter((entry) => selected.has(entry.entity_id));
+
+  const changePage = (next: number) => {
+    setSelected(new Set());
+    setPurgeErrors([]);
+    setOffset(next);
+  };
+
+  const confirmPurge = async () => {
+    if (!pendingPurge || purging) return;
+    setPurging(true);
+    setPurgeErrors([]);
+    try {
+      const result = await apiRequest<PurgeResult>("/api/v1/assets/purge", {
+        method: "POST",
+        json: { asset_ids: pendingPurge.map((entry) => entry.entity_id) },
+      });
+      const names = new Map(pendingPurge.map((entry) => [entry.entity_id, contextText(entry)]));
+      const deleted = new Set(result.deleted.map((item) => item.asset_id));
+      setSelected((current) => new Set([...current].filter((id) => !deleted.has(id))));
+      setPendingPurge(null);
+      setPurgeErrors(result.skipped.map((item) => `${names.get(item.asset_id) ?? "素材"} · ${item.message}`));
+      toast.push(`已删除 ${deleted.size} 条素材记录${result.skipped.length ? `，跳过 ${result.skipped.length} 条` : ""}`);
+      if (offset > 0 && total - deleted.size <= offset) {
+        setOffset(Math.max(0, offset - limit));
+        setSelected(new Set());
+      }
+      await queryClient.invalidateQueries({ queryKey: ["trash"] });
+      void queryClient.invalidateQueries({ queryKey: ["assets"] });
+    } catch (error) {
+      setPurgeErrors([errorMessage(error)]);
+    } finally {
+      setPurging(false);
+    }
+  };
+
+  const openPurge = (items: TrashEntry[]) => {
+    setPurgeErrors([]);
+    setPendingPurge(items);
+  };
 
   const handleCommitted = (commit: OperationCommit) => {
     toast.push(`恢复已提交（${(commit.result as { count?: number }).count ?? 0} 项）`);
@@ -89,7 +140,7 @@ export function TrashPage() {
             value={entityType}
             onChange={(event) => {
               setEntityType(event.target.value);
-              setOffset(0);
+              changePage(0);
             }}
             data-testid="trash-type"
             aria-label="回收站类型筛选"
@@ -111,10 +162,16 @@ export function TrashPage() {
             共 {trashQuery.isLoading ? "—" : total} 项{entityType ? `（${ENTITY_TYPE_LABELS[entityType]}）` : ""}
           </span>
           <div className="page-actions">
-            <button type="button" className="btn sm" disabled={offset === 0} onClick={() => setOffset(Math.max(0, offset - limit))}>
+            {assetsOnPage.length > 0 ? (
+              <button type="button" className="btn sm danger" disabled={picked.length === 0}
+                onClick={() => openPurge(picked)} data-testid="trash-bulk-purge">
+                批量永久删除{picked.length > 0 ? `（${picked.length}）` : ""}
+              </button>
+            ) : null}
+            <button type="button" className="btn sm" disabled={offset === 0} onClick={() => changePage(Math.max(0, offset - limit))}>
               上一页
             </button>
-            <button type="button" className="btn sm" disabled={offset + limit >= total} onClick={() => setOffset(offset + limit)}>
+            <button type="button" className="btn sm" disabled={offset + limit >= total} onClick={() => changePage(offset + limit)}>
               下一页
             </button>
           </div>
@@ -134,10 +191,18 @@ export function TrashPage() {
             <p>移入回收站的素材、组内图片与 A+ 模块会出现在这里。</p>
           </div>
         ) : null}
+        {!pendingPurge && purgeErrors.length > 0 ? (
+          <ul className="notice warn" role="status">{purgeErrors.map((message, index) => <li key={index}>{message}</li>)}</ul>
+        ) : null}
 
         <table className="data-table" data-testid="trash-table">
           <thead>
             <tr>
+              <th>
+                {assetsOnPage.length ? <input type="checkbox" aria-label="全选本页可删除素材"
+                  data-testid="trash-select-page" checked={picked.length === assetsOnPage.length}
+                  onChange={(event) => setSelected(new Set(event.target.checked ? assetsOnPage.map((entry) => entry.entity_id) : []))} /> : null}
+              </th>
               <th>类型</th>
               <th>来源 / 内容</th>
               <th>移除时间</th>
@@ -147,6 +212,15 @@ export function TrashPage() {
           <tbody>
             {entries.map((entry) => (
               <tr key={`${entry.entity_type}-${entry.id ?? entry.entity_id}`} data-testid="trash-row">
+                <td>{entry.entity_type === "asset" ? <input type="checkbox" checked={selected.has(entry.entity_id)}
+                  aria-label={`选择 ${contextText(entry)}`} onChange={(event) => {
+                    setSelected((current) => {
+                      const next = new Set(current);
+                      if (event.target.checked) next.add(entry.entity_id);
+                      else next.delete(entry.entity_id);
+                      return next;
+                    });
+                  }} /> : null}</td>
                 <td>
                   <span className="tag">{ENTITY_TYPE_LABELS[entry.entity_type] ?? entry.entity_type}</span>
                 </td>
@@ -173,29 +247,7 @@ export function TrashPage() {
                       className="btn sm danger"
                       style={{ marginLeft: 6 }}
                       data-testid="trash-purge"
-                      onClick={async () => {
-                        const confirmed = window.confirm(
-                          `永久删除「${contextText(entry)}」？\n\n` +
-                            "只删除数据库记录，原图文件仍保留在磁盘上；删除后无法在界面恢复。",
-                        );
-                        if (!confirmed) return;
-                        try {
-                          const result = await apiRequest<{
-                            deleted: { asset_id: string }[];
-                            skipped: { message: string }[];
-                          }>("/api/v1/assets/purge", {
-                            method: "POST",
-                            json: { asset_ids: [entry.entity_id] },
-                          });
-                          if (result.skipped.length > 0) {
-                            window.alert(`未能删除：${result.skipped[0].message}`);
-                          } else {
-                            void trashQuery.refetch();
-                          }
-                        } catch (error) {
-                          window.alert(`删除失败：${errorMessage(error)}`);
-                        }
-                      }}
+                      onClick={() => openPurge([entry])}
                     >
                       永久删除
                     </button>
@@ -206,6 +258,20 @@ export function TrashPage() {
           </tbody>
         </table>
       </div>
+
+      {pendingPurge ? (
+        <Modal title={`永久删除 ${pendingPurge.length} 条素材记录？`} onClose={() => { if (!purging) setPendingPurge(null); }}
+          footer={<>
+            <button type="button" className="btn" disabled={purging} onClick={() => setPendingPurge(null)}>取消</button>
+            <button type="button" className="btn danger" disabled={purging} onClick={() => void confirmPurge()}
+              data-testid="trash-purge-confirm">{purging ? "删除中…" : "永久删除记录"}</button>
+          </>}
+        >
+          <p>删除后无法在应用内恢复这些记录。原图文件会保留在磁盘上。</p>
+          <ul>{pendingPurge.map((entry) => <li key={entry.entity_id}>{contextText(entry)}</li>)}</ul>
+          {purgeErrors.length ? <div className="notice error" role="alert">{purgeErrors.join("、")}</div> : null}
+        </Modal>
+      ) : null}
 
       {pendingOp ? (
         <OperationDialog

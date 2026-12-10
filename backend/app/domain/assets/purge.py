@@ -123,7 +123,8 @@ def purge_assets(
             change={"deleted": len(deleted), "skipped": len(skipped), "files_kept": True},
         )
         session.flush()
-    return {"deleted": deleted, "skipped": skipped, "files_kept": True}
+    files_kept = not any(item.get("files_deleted") for item in deleted)
+    return {"deleted": deleted, "skipped": skipped, "files_kept": files_kept}
 
 
 def list_purgeable(session: Session, asset_ids: list[str]) -> list[Asset]:

@@ -36,6 +36,7 @@ interface ProductGridProps {
   onPaste: (text: string, active: ActiveCell | null) => void;
   onUndo: () => void;
   onRemoveNewRow: (rowKey: string) => void;
+  onRemoveProduct: (product: Product) => void;
   focusKey: string | null;
   onFocusHandled: () => void;
 }
@@ -53,6 +54,7 @@ export function ProductGrid({
   onPaste,
   onUndo,
   onRemoveNewRow,
+  onRemoveProduct,
   focusKey,
   onFocusHandled,
 }: ProductGridProps) {
@@ -352,6 +354,13 @@ export function ProductGrid({
                   <div className="sheet-cell status">
                     {row.status === "new" ? <span className="tag hot">新增</span> : null}
                     {row.status === "edited" ? <span className="tag blue">已修改</span> : null}
+                    {row.product ? (
+                      <button type="button" className="btn sm danger" data-testid="product-delete"
+                        aria-label={`删除产品资料 ${row.product.sku_code}`}
+                        onClick={() => { if (row.product) onRemoveProduct(row.product); }}>
+                        删除
+                      </button>
+                    ) : null}
                     {row.status === "new" ? (
                       <button
                         type="button"

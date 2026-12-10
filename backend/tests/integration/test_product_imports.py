@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from backend.tests.conftest import assert_ok
+
 
 def _preview_rows(client, rows, *, mode="insert_only", has_header=None):
     response = client.post(
@@ -15,6 +17,36 @@ def _preview_rows(client, rows, *, mode="insert_only", has_header=None):
 
 def _rows_by_sku(batch):
     return {row["sku_code"]: row for row in batch["rows"]}
+
+
+def test_product_delete_preserves_import_history_and_rejects_stale_update(client, factories) -> None:
+    product, _scene = factories.product_scene(sku="000579", name="待删除产品")
+    updated = _preview_rows(client, [["测试品类", "更新后的名称", product.sku_code]], mode="upsert", has_header=False)
+    assert_ok(client.post(f"/api/v1/product-imports/{updated['id']}/commit", json={"mode": "upsert", "confirm": True}))
+    pending = _preview_rows(client, [["测试品类", "待提交名称", product.sku_code]], mode="upsert", has_header=False)
+    plan = assert_ok(client.post("/api/v1/operations/preview", json={
+        "operation": "product.delete", "payload": {"sku_id": product.id},
+    }))
+    assert plan["can_apply"]
+    committed = assert_ok(client.post(f"/api/v1/operations/{plan['plan_id']}/commit", json={"confirm": True}))
+    assert committed["result"]["deleted_scenes"] == 1
+    assert client.get(f"/api/v1/products/{product.id}").status_code == 404
+    stale = client.post(f"/api/v1/product-imports/{pending['id']}/commit", json={"mode": "upsert", "confirm": True})
+    assert stale.json()["error"]["code"] == "IMPORT_STALE"
+    assert assert_ok(client.get(f"/api/v1/product-imports/{updated['id']}"))["status"] == "committed"
+
+
+def test_product_delete_rechecks_material_groups_at_commit(client, factories) -> None:
+    product, scene = factories.product_scene()
+    payload = {"operation": "product.delete", "payload": {"sku_id": product.id}}
+    plan = assert_ok(client.post("/api/v1/operations/preview", json=payload))
+    assert plan["can_apply"]
+    image_set = assert_ok(client.post("/api/v1/image-sets", json={"scene_id": scene.id}))
+    blocked = client.post(f"/api/v1/operations/{plan['plan_id']}/commit", json={"confirm": True})
+    assert blocked.json()["error"]["code"] == "PRODUCT_HAS_IMAGE_SETS"
+    assert not assert_ok(client.post("/api/v1/operations/preview", json=payload))["can_apply"]
+    assert client.get(f"/api/v1/products/{product.id}").status_code == 200
+    assert client.get(f"/api/v1/image-sets/{image_set['id']}").status_code == 200
 
 
 def test_paste_with_header_and_leading_zero(client) -> None:

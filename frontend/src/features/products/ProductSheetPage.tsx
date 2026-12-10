@@ -1,8 +1,9 @@
 import { useMemo, useRef, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { apiRequest, errorMessage } from "../../api/client";
-import type { CommitResult, ImportBatch, ImportMode } from "../../api/types";
+import type { CommitResult, ImportBatch, ImportMode, Product } from "../../api/types";
 import { useAuth } from "../../auth/AuthProvider";
+import { OperationDialog } from "../../components/OperationDialog";
 import { PreviewDialog } from "../../components/PreviewDialog";
 import { SkuPicker } from "../../components/SkuPicker";
 import { useToast } from "../../components/Toast";
@@ -60,6 +61,7 @@ export function ProductSheetPage() {
   const [showExtra, setShowExtra] = useState(false);
   const [busy, setBusy] = useState(false);
   const [preview, setPreview] = useState<{ batch: ImportBatch; source: "file" | "table" } | null>(null);
+  const [deleteProduct, setDeleteProduct] = useState<Product | null>(null);
   const [focusKey, setFocusKey] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -248,6 +250,16 @@ export function ProductSheetPage() {
     void queryClient.invalidateQueries({ queryKey: CATEGORIES_QUERY_KEY });
   };
 
+  const handleProductDeleted = (product: Product) => {
+    setDeleteProduct(null);
+    toast.push(`已删除产品资料 ${product.sku_code}`);
+    void queryClient.invalidateQueries({ queryKey: PRODUCTS_QUERY_KEY });
+    void queryClient.invalidateQueries({ queryKey: CATEGORIES_QUERY_KEY });
+    void queryClient.invalidateQueries({ queryKey: ["filters"] });
+    void queryClient.invalidateQueries({ queryKey: ["attach-scenes", product.id] });
+    void queryClient.invalidateQueries({ queryKey: ["assets"] });
+  };
+
   const resetFilters = () => {
     setQuery("");
     setCategoryId("");
@@ -407,6 +419,13 @@ export function ProductSheetPage() {
           onPaste={handlePaste}
           onUndo={handleUndo}
           onRemoveNewRow={handleRemoveNewRow}
+          onRemoveProduct={(product) => {
+            if (changedRowValues(product, sheet)) {
+              toast.push("这行有未保存的修改，请先保存或撤销。", "info");
+              return;
+            }
+            setDeleteProduct(product);
+          }}
           focusKey={focusKey}
           onFocusHandled={() => setFocusKey(null)}
         />
@@ -425,6 +444,17 @@ export function ProductSheetPage() {
           source={preview.source}
           onClose={() => setPreview(null)}
           onCommitted={handleCommitted}
+        />
+      ) : null}
+      {deleteProduct ? (
+        <OperationDialog
+          title={`删除产品资料 · ${deleteProduct.sku_code}`}
+          operation="product.delete"
+          payload={{ sku_id: deleteProduct.id, expected_revision: deleteProduct.revision }}
+          confirmLabel="删除产品资料"
+          onClose={() => setDeleteProduct(null)}
+          onCommitted={() => handleProductDeleted(deleteProduct)}
+          testId="delete-product-dialog"
         />
       ) : null}
     </section>
