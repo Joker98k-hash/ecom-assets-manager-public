@@ -101,6 +101,29 @@ export function TrashPage() {
     }
   };
 
+  /** 回收站里的组内图片 / A+ 模块：直接永久清理（素材走 assets/purge 以连原图一起删）。 */
+  const purgeEntry = async (entry: TrashEntry) => {
+    const label = ENTITY_TYPE_LABELS[entry.entity_type] ?? entry.entity_type;
+    if (!window.confirm(`永久删除该${label}？此操作不可恢复。`)) return;
+    try {
+      const result = await apiRequest<{ deleted: { entity_id: string }[]; skipped: { code: string; message: string }[] }>(
+        "/api/v1/trash/purge",
+        {
+          method: "POST",
+          json: { entries: [{ entity_type: entry.entity_type, entity_id: entry.entity_id }] },
+        },
+      );
+      if (result.deleted.length === 0) {
+        toast.push(result.skipped[0]?.message ?? "未能删除", "error");
+      } else {
+        toast.push(`已永久删除${label}`);
+      }
+      void trashQuery.refetch();
+    } catch (error) {
+      toast.push(`删除失败：${errorMessage(error)}`, "error");
+    }
+  };
+
   const openPurge = (items: TrashEntry[]) => {
     setPurgeErrors([]);
     setPendingPurge(items);
@@ -251,7 +274,17 @@ export function TrashPage() {
                     >
                       永久删除
                     </button>
-                  ) : null}
+                  ) : (
+                    <button
+                      type="button"
+                      className="btn sm danger"
+                      style={{ marginLeft: 6 }}
+                      data-testid="trash-purge-entry"
+                      onClick={() => void purgeEntry(entry)}
+                    >
+                      永久删除
+                    </button>
+                  )}
                 </td>
               </tr>
             ))}

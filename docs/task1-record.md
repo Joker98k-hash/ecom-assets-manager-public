@@ -811,3 +811,41 @@ ruff：All checks passed
 E2E：npm run test:e2e -- workspace.spec.ts → 3 passed
 ruff：All checks passed
 ```
+
+## 30. 用户反馈五项修复
+
+### 30.1 A+ 缺端补图点击无反应
+
+- 根因：`SetDetailPanel` 声明了 `onAddApImage`，但 `WorkspacePage` 从未传入，回调恒为 `undefined`。
+- 修复：传回 `onAddApImage`，点击后打开锁定的 AttachDialog（组 + 模块 + 端别锁定）。
+- 同时放宽 `AttachDialog` 的 SKU 校验：目标为已有组时不再强制选 SKU（缺端补图路径不带 SKU）。
+- 缺端补图改用单条 `asset_set.attach`（目标是确定的组/模块/端别，无需组合目标与新模块）。
+
+### 30.2 工作台 SKU 产品名称被截断
+
+- `.set-product` 与 `.sku-selected` 取消单行省略，改为换行显示完整名称。
+
+### 30.3 素材详情内直接新建标签并打标
+
+- 素材详情新增「新建标签」输入框 + 「新建并打标」：先 `POST /tags`，再 `tags.add` 预览提交，完成后刷新列表。
+- 不再需要先去标签管理创建再回来打标。
+
+### 30.4 回收站里的 A+ 模块无法删除
+
+- 新增 `POST /traffic/purge`（实现为 `POST /trash/purge`）：支持 `item` 与 `ap_module`，
+  删除前校验对象确实在回收站；`asset` 仍走素材库的永久删除（连原图一起删）。
+- 回收站行内为非素材条目新增「永久删除」按钮。
+- 今后同类问题：任何进入回收站的组内图片或 A+ 模块都可以逐个永久清理。
+
+### 30.5 A+ 拼接预览
+
+- A+ 区块新增「拼接预览」：弹窗内 PC / 移动端两列，按模块顺序**上下无缝拼接**，缺端显示占位提示。
+
+### 30.6 实测
+
+```
+后端：uv run --frozen pytest -q → 195 passed, 0 failed（新增回收站清理 2 个用例）
+前端：npm run test → 35 passed；npm run build → ✓ built
+E2E：npm run test:e2e -- workspace.spec.ts → 4 passed（新增缺端补图用例）
+ruff：All checks passed
+```

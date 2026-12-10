@@ -375,6 +375,10 @@ export function WorkspacePage() {
                 setAttachDefaults({});
                 setAttachOpen(true);
               }}
+              onAddApImage={(moduleId, device) => {
+                setAttachDefaults({ setId: selectedSetId, moduleId, device });
+                setAttachOpen(true);
+              }}
             />
           </div>
         ) : wide ? (

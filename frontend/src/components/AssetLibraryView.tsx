@@ -146,8 +146,8 @@ export function AssetLibraryView({
   const [snapshotCount, setSnapshotCount] = useState<number | null>(null);
   const [detailId, setDetailId] = useState<string | null>(null);
   const [tagDialog, setTagDialog] = useState<BatchMode | null>(null);
-  const [tagChoice, setTagChoice] = useState<string[]>([]);
   const [newTagName, setNewTagName] = useState("");
+  const [tagChoice, setTagChoice] = useState<string[]>([]);
   const [statusDialog, setStatusDialog] = useState(false);
   const [targetStatus, setTargetStatus] = useState("library");
   const [classifyOpen, setClassifyOpen] = useState(false);
@@ -333,6 +333,33 @@ export function AssetLibraryView({
       invalidate();
     } catch (error) {
       setTrashError(errorMessage(error));
+    }
+  };
+
+  /** 在素材详情里直接新建标签并打标，不必先跳到标签管理。 */
+  const createAndTagAsset = async (assetId: string) => {
+    const name = newTagName.trim();
+    if (!name) return;
+    try {
+      const tag = await apiRequest<{ id: string; name: string }>("/api/v1/tags", {
+        method: "POST",
+        json: { name },
+      });
+      const plan = await apiRequest<{ plan_id: string; can_apply: boolean }>("/api/v1/operations/preview", {
+        method: "POST",
+        json: { operation: "tags.add", payload: { asset_ids: [assetId], tag_ids: [tag.id] } },
+      });
+      if (!plan.can_apply) {
+        toast.push("无法打标：请检查标签是否有效", "error");
+        return;
+      }
+      await apiRequest(`/api/v1/operations/${plan.plan_id}/commit`, { method: "POST", json: { confirm: true } });
+      setNewTagName("");
+      toast.push(`已新建标签「${tag.name}」并打标`);
+      void queryClient.invalidateQueries({ queryKey: ["assets"] });
+      void detailQuery.refetch();
+    } catch (error) {
+      toast.push(`新建标签失败：${errorMessage(error)}`, "error");
     }
   };
 
@@ -825,9 +852,31 @@ export function AssetLibraryView({
                 <p className="small muted">
                   别名：{detailQuery.data.aliases.length > 0 ? detailQuery.data.aliases.join("、") : "无"}
                 </p>
-                <p className="small muted">
+                <div className="small muted">
                   标签：{detailQuery.data.tags.length > 0 ? detailQuery.data.tags.map((tag) => tag.name).join("、") : "无"}
-                </p>
+                </div>
+                <div className="flex" style={{ gap: 6, marginTop: 4 }} data-testid="asset-inline-tag">
+                  <input
+                    className="input"
+                    style={{ maxWidth: 200 }}
+                    placeholder="新建标签，如：防水"
+                    value={newTagName}
+                    onChange={(event) => setNewTagName(event.target.value)}
+                    onKeyDown={(event) => {
+                      if (event.key === "Enter") void createAndTagAsset(detailQuery.data.id);
+                    }}
+                    data-testid="asset-new-tag-input"
+                  />
+                  <button
+                    type="button"
+                    className="btn sm"
+                    onClick={() => void createAndTagAsset(detailQuery.data.id)}
+                    disabled={!newTagName.trim()}
+                    data-testid="asset-new-tag-save"
+                  >
+                    新建并打标
+                  </button>
+                </div>
                 <p className="small muted">创建时间：{formatTime(detailQuery.data.created_at)}</p>
                 <h4 style={{ marginTop: 10, fontSize: 13 }}>使用位置（{detailQuery.data.usage?.image_set_items.length ?? 0}）</h4>
                 {detailQuery.data.usage?.image_set_items.map((usage) => (

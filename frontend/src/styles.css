@@ -509,3 +509,15 @@ code, .mono { font-family: ui-monospace, SFMono-Regular, Consolas, monospace; }
 
 .ap-end-media { border: 0; padding: 0; background: none; cursor: zoom-in; display: block; }
 
+
+/* 工作台：完整显示产品名（不再单行省略） */
+.set-product { white-space: normal; overflow: visible; text-overflow: clip; line-height: 1.35; }
+.sku-selected { flex-wrap: wrap; }
+.sku-selected .mono { white-space: normal; overflow: visible; text-overflow: clip; line-height: 1.35; }
+
+/* A+ 拼接预览：两列上下无间隙，模拟亚马逊连续长图 */
+.ap-stitch-columns { display: flex; gap: 16px; align-items: flex-start; }
+.ap-stitch-column { flex: 1 1 0; min-width: 0; border: 1px solid var(--line, #e5e5e5); border-radius: 6px; overflow: hidden; background: #fff; }
+.ap-stitch-column-head { padding: 6px 8px; font-size: 12px; color: #666; background: #f7f7f7; border-bottom: 1px solid var(--line, #e5e5e5); }
+.ap-stitch-image { display: block; width: 100%; height: auto; margin: 0; }
+.ap-stitch-missing { padding: 18px 8px; text-align: center; font-size: 12px; color: #b26a00; background: #fff8e6; border-top: 1px dashed #f0d9a8; }

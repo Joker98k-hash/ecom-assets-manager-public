@@ -194,7 +194,8 @@ export function AttachDialog({
 
   const submit = async (skipFailed = false) => {
     setError(null);
-    if (!skuId) {
+    // 缺端补图 / 指定目标组时，目标由锁定的组决定，不需要 SKU
+    if (!skuId && targetKind !== "existing_set") {
       setError("请先选择 SKU");
       return;
     }
@@ -271,10 +272,22 @@ export function AttachDialog({
       }
 
       const currentSet = candidates.find((item) => item.id === selectedSetId);
+      // 缺端补图：目标是已知组+模块+端别，走单条 attach（不需要组合目标与新模块）
+      const lockedPayload = lock
+        ? {
+            set_id: lock.setId,
+            assets: assetIds.map((assetId) => ({
+              asset_id: assetId,
+              type: "ap",
+              device: lock.device,
+              module_id: lock.moduleId,
+            })),
+          }
+        : payload;
       onReady({
-        operation: "asset_set.attach_batch",
-        payload,
-        title: targetKind === "existing_set" ? "加入现有素材组" : "新建素材组并归类",
+        operation: lock ? "asset_set.attach" : "asset_set.attach_batch",
+        payload: lockedPayload,
+        title: lock ? "补齐 A+ 端别图片" : targetKind === "existing_set" ? "加入现有素材组" : "新建素材组并归类",
         asins: currentSet?.asins ?? [],
       });
     } catch (caught) {

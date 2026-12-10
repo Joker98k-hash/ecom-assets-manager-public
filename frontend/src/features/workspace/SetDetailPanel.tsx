@@ -168,6 +168,7 @@ export function SetDetailPanel({
   const [op, setOp] = useState<OpRequest | null>(null);
   const [reordering, setReordering] = useState(false);
   const [review, setReview] = useState<{ items: ReviewItem[]; index: number } | null>(null);
+  const [stitchOpen, setStitchOpen] = useState(false);
   // A+ 双端图片按模块顺序展平，供审图左右切换
   const apReview = () => {
     const flat: ReviewItem[] = [];
@@ -527,6 +528,15 @@ export function SetDetailPanel({
       <section className="detail-section" id="detail-ap" data-testid="aplus-section">
         <div className="section-title">
           <h4>A+ 内容（{detail.ap_modules.length} 模块）</h4>
+          <button
+            type="button"
+            className="btn sm"
+            onClick={() => setStitchOpen(true)}
+            disabled={detail.ap_modules.length === 0}
+            data-testid="ap-stitch-open"
+          >
+            拼接预览
+          </button>
           <button type="button" className="btn sm primary" onClick={() => setModuleCreateOpen(true)} data-testid="ap-create-module">
             ＋ 新建 A+ 模块
           </button>
@@ -627,6 +637,40 @@ export function SetDetailPanel({
           apMobileMissing={detail.ap_modules.filter((module) => !module.mobile).length}
           onClose={() => setExportOpen(false)}
         />
+      ) : null}
+
+      {stitchOpen ? (
+        <Modal
+          title="A+ 拼接预览"
+          subtitle="按模块顺序上下拼接，模拟亚马逊详情页的连续长图效果"
+          onClose={() => setStitchOpen(false)}
+          wide
+          testId="ap-stitch-preview"
+        >
+          <div className="ap-stitch-columns">
+            {(["pc", "mobile"] as const).map((device) => (
+              <div className="ap-stitch-column" key={device}>
+                <div className="ap-stitch-column-head">{device === "pc" ? "PC 端" : "移动端"}</div>
+                {detail.ap_modules.map((module) => {
+                  const end = device === "pc" ? module.pc : module.mobile;
+                  return end ? (
+                    <img
+                      key={`${module.id}-${device}`}
+                      className="ap-stitch-image"
+                      src={`/api/v1/assets/${end.asset.id}/file`}
+                      alt={`${module.title} · ${device === "pc" ? "PC" : "移动端"}`}
+                      data-testid="ap-stitch-image"
+                    />
+                  ) : (
+                    <div className="ap-stitch-missing" key={`${module.id}-${device}`}>
+                      {module.title} · 缺{device === "pc" ? " PC" : "移动端"}
+                    </div>
+                  );
+                })}
+              </div>
+            ))}
+          </div>
+        </Modal>
       ) : null}
 
       {review ? (

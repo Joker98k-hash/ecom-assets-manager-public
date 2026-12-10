@@ -24,7 +24,7 @@ from backend.app.errors import AppError
 from backend.app.worker import handlers as job_handlers  # noqa: F401 - 注册作业处理器
 from backend.app.worker.runner import JobRunner, Scheduler, recover_interrupted
 
-APP_VERSION = "0.3.2"
+APP_VERSION = "0.3.3"
 logger = logging.getLogger(__name__)
 
 

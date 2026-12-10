@@ -271,3 +271,96 @@ def register_operations() -> None:
     from backend.app.domain.plans import register_operation
 
     register_operation("trash.restore", preview_restore, apply_restore)
+
+
+def purge_trash_entries(
+    session: Session,
+    *,
+    entries: list[dict[str, Any]],
+    actor: str,
+    channel: str = "web",
+) -> dict[str, Any]:
+    """永久清理回收站中的组内图片与 A+ 模块（素材走 /assets/purge，连同原图处理）。"""
+    deleted: list[dict[str, Any]] = []
+    skipped: list[dict[str, Any]] = []
+    for raw in entries:
+        entity_type = str(raw.get("entity_type") or "")
+        entity_id = str(raw.get("entity_id") or "")
+        if entity_type == "asset":
+            skipped.append(
+                {
+                    "entity_type": entity_type,
+                    "entity_id": entity_id,
+                    "code": "USE_ASSET_PURGE",
+                    "message": "素材请使用素材库的永久删除（会同时清理原图）",
+                }
+            )
+            continue
+        if entity_type not in ENTITY_TYPES:
+            skipped.append(
+                {"entity_type": entity_type, "entity_id": entity_id, "code": "INVALID_TYPE", "message": "类型不支持"}
+            )
+            continue
+        if entity_type == "ap_module":
+            module = session.get(ApModule, entity_id)
+            if module is None or module.removed_at is None:
+                skipped.append(
+                    {
+                        "entity_type": entity_type,
+                        "entity_id": entity_id,
+                        "code": "MODULE_NOT_IN_TRASH",
+                        "message": "A+ 模块不存在或未在回收站",
+                    }
+                )
+                continue
+            item_ids = [
+                row[0]
+                for row in session.execute(
+                    select(ImageSetItem.id).where(ImageSetItem.module_id == module.id)
+                ).all()
+            ]
+            if item_ids:
+                session.query(TrashEntry).filter(
+                    TrashEntry.entity_type == "item", TrashEntry.entity_id.in_(item_ids)
+                ).delete(synchronize_session=False)
+                session.query(ImageSetItem).filter(ImageSetItem.module_id == module.id).delete(
+                    synchronize_session=False
+                )
+            session.query(TrashEntry).filter(
+                TrashEntry.entity_type == "ap_module", TrashEntry.entity_id == module.id
+            ).delete(synchronize_session=False)
+            session.delete(module)
+            session.flush()
+            deleted.append(
+                {"entity_type": "ap_module", "entity_id": entity_id, "title": module.title, "items": len(item_ids)}
+            )
+            continue
+        item = session.get(ImageSetItem, entity_id)
+        if item is None or item.removed_at is None:
+            skipped.append(
+                {
+                    "entity_type": entity_type,
+                    "entity_id": entity_id,
+                    "code": "ITEM_NOT_IN_TRASH",
+                    "message": "组内图片不存在或未在回收站",
+                }
+            )
+            continue
+        session.query(TrashEntry).filter(
+            TrashEntry.entity_type == "item", TrashEntry.entity_id == item.id
+        ).delete(synchronize_session=False)
+        session.delete(item)
+        session.flush()
+        deleted.append({"entity_type": "item", "entity_id": entity_id})
+
+    if deleted:
+        audit(
+            session,
+            actor=actor,
+            channel=channel,
+            operation="trash.purge",
+            target={"entries": [item["entity_id"] for item in deleted]},
+            change={"deleted": deleted, "skipped": skipped},
+        )
+        session.flush()
+    return {"deleted": deleted, "skipped": skipped}

@@ -504,3 +504,23 @@ test("共享组 split：预演显示受影响 ASIN，提交后原组/新组 ASIN
   await expect(page.getByTestId("detail-asins")).toContainText(ASIN_B);
   await expect(page.getByTestId("detail-asins")).not.toContainText(ASIN_A);
 });
+
+test("A+ 缺端补图：添加移动端图会打开锁定的对话框", async ({ page }) => {
+  const module = await previewAndCommit<{ module_id: string }>(api, "ap_module.create", {
+    set_id: seed.setCId,
+    title: "补图模块",
+  });
+  const desktop = await uploadFixture(api, "ap_pc_1200x900.png");
+  await previewAndCommit(api, "asset_set.attach", {
+    set_id: seed.setCId,
+    assets: [{ asset_id: desktop.asset_ids[0], type: "ap", module_id: module.module_id, device: "pc" }],
+  });
+  await login(page);
+  await page.goto(`/workspace?set=${seed.setCId}`);
+
+  await page.getByTestId("ap-add-mobile").click();
+  // 修复点：此前该按钮的回调没有从 WorkspacePage 传下来，点击完全无反应
+  await expect(page.getByTestId("attach-ap-device")).toHaveValue("mobile");
+  await expect(page.getByTestId("attach-type")).toHaveValue("ap");
+  await expect(page.getByTestId("attach-type")).toBeDisabled();
+});
