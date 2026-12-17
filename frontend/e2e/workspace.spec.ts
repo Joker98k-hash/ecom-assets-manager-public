@@ -524,3 +524,24 @@ test("A+ 缺端补图：添加移动端图会打开锁定的对话框", async ({
   await expect(page.getByTestId("attach-type")).toHaveValue("ap");
   await expect(page.getByTestId("attach-type")).toBeDisabled();
 });
+
+test("快速上传：参考图页可直接上传，不必登记 SKU/场景", async ({ page }) => {
+  await login(page);
+  await page.goto("/references");
+  const shot = resolve(FIXTURES, "quick-ref.png");
+  await page.screenshot({ path: shot });
+  await page.getByTestId("library-quick-upload-input").setInputFiles(shot);
+  await expect(page.getByText(/已上传 \d+ 张到参考图/)).toBeVisible({ timeout: 15000 });
+  await expect
+    .poll(
+      async () => {
+        const data = await get<{ items: { original_name: string; status: string }[] }>(
+          api,
+          "/assets?status=reference&limit=100",
+        );
+        return data.items.some((item) => item.original_name === "quick-ref.png" && item.status === "reference");
+      },
+      { timeout: 15000 },
+    )
+    .toBe(true);
+});

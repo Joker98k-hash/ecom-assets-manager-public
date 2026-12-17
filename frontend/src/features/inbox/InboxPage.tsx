@@ -10,6 +10,8 @@ export function InboxPage() {
       lockedStatus="unclassified"
       allowClassify
       referenceAction="set"
+      quickUpload="unclassified"
+      quickUploadLabel="快速上传（不登记）"
     />
   );
 }

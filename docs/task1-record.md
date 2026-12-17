@@ -849,3 +849,29 @@ ruff：All checks passed
 E2E：npm run test:e2e -- workspace.spec.ts → 4 passed（新增缺端补图用例）
 ruff：All checks passed
 ```
+
+## 31. 快速上传与参考图上传（v0.3.4）
+
+### 31.1 背景
+
+用户反馈：上传图片必须先登记 SKU / 场景 / 目标素材组，太重；参考图页面没有上传入口。
+
+### 31.2 改动
+
+- 新增 `QuickUpload` 组件：选图即入库，不要求填写任何归属信息；上传失败逐项提示。
+- 三个列表页接入：
+  - 「未归类」页：`快速上传（不登记）` → `initial_status=unclassified`
+  - 「参考图」页：`上传参考图` → `initial_status=reference`
+  - 「全部素材」页：`快速上传` → `initial_status=library`
+- 工作台的上传/归类对话框新增「先存到「未归类」，不登记」按钮：不做任何登记直接入库，
+  之后可在「未归类」批量打标、归类或设为参考图。
+- 后端无需改动：`POST /assets/uploads` 的 `initial_status` 本来就支持 unclassified / library / reference。
+
+### 31.3 实测
+
+```
+前端：npm run typecheck → 通过
+      npm run test      → 35 passed
+      npm run build     → ✓ built
+E2E：npm run test:e2e -- workspace.spec.ts → 5 passed（新增参考图快速上传用例）
+```

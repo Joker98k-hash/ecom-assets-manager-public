@@ -10,6 +10,8 @@ export function ReferencesPage() {
       lockedStatus="reference"
       allowClassify
       referenceAction="unset"
+      quickUpload="reference"
+      quickUploadLabel="上传参考图"
     />
   );
 }

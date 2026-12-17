@@ -25,6 +25,7 @@ import { formatBytes, formatDimensions, formatTime, statusLabel } from "../lib/l
 import { resolveColumnCount } from "../lib/viewDefaults";
 import { FilterBar } from "./FilterBar";
 import { Modal } from "./Modal";
+import { QuickUpload } from "./QuickUpload";
 import { OperationDialog } from "./OperationDialog";
 import { useToast } from "./Toast";
 
@@ -45,6 +46,9 @@ interface AssetLibraryViewProps {
   allowClassify?: boolean;
   /** 显示「转为参考图 / 移出参考图」批量动作。 */
   referenceAction?: "set" | "unset";
+  /** 提供时在页头显示「快速上传」：选图即入库，无需先登记 SKU/场景/素材组。 */
+  quickUpload?: "unclassified" | "library" | "reference";
+  quickUploadLabel?: string;
 }
 
 function useContainerWidth(ref: React.RefObject<HTMLDivElement | null>): number {
@@ -122,6 +126,8 @@ export function AssetLibraryView({
   lockedStatus,
   allowClassify = false,
   referenceAction,
+  quickUpload,
+  quickUploadLabel,
 }: AssetLibraryViewProps) {
   const { status: authStatus } = useAuth();
   const authenticated = authStatus === "authenticated";
@@ -491,6 +497,17 @@ export function AssetLibraryView({
           <p>{description}</p>
         </div>
         <div className="page-actions">
+          {quickUpload ? (
+            <QuickUpload
+              initialStatus={quickUpload}
+              label={quickUploadLabel}
+              testId="library-quick-upload"
+              onUploaded={() => {
+                void assetsQuery.refetch();
+                void filterOptions.refetch();
+              }}
+            />
+          ) : null}
           <button type="button" className="btn" onClick={() => void assetsQuery.refetch()}>
             刷新
           </button>

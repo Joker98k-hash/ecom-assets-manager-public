@@ -7,6 +7,8 @@ export function AssetsPage() {
       title="全部素材"
       kicker="ASSET LIBRARY"
       description="全库素材统一浏览：四项组合筛选、类型/标签/状态、虚拟化网格与批量操作；使用位置可跳转工作台。"
+      quickUpload="library"
+      quickUploadLabel="快速上传"
     />
   );
 }

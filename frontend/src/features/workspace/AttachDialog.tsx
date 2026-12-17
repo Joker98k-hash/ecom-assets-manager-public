@@ -299,6 +299,30 @@ export function AttachDialog({
     }
   };
 
+  /** 不做任何登记：把选中的文件直接放进「未归类」，以后随时可以归类。 */
+  const uploadWithoutRegister = async () => {
+    if (!files || files.length === 0) {
+      setError("请选择要上传的图片文件");
+      return;
+    }
+    setBusy(true);
+    setError(null);
+    try {
+      const result = await uploadAssets(Array.from(files), "unclassified");
+      if (result.failed.length > 0) {
+        setError(`有 ${result.failed.length} 个文件上传失败：${result.failed[0].message}`);
+        return;
+      }
+      toast.push(`已上传 ${result.items.length} 张到「未归类」，之后可在那里随时归类`);
+      onClose();
+    } catch (caught) {
+      if (caught instanceof ApiError) setError(`${caught.message}（${caught.code}）`);
+      else setError(errorMessage(caught));
+    } finally {
+      setBusy(false);
+    }
+  };
+
   return (
     <Modal
       title={existingAssets ? "归类已选素材" : "上传 / 归类图片"}
@@ -312,6 +336,17 @@ export function AttachDialog({
           <button type="button" className="btn" onClick={handleClose} disabled={busy}>
             取消
           </button>
+          {!existingAssets && !lock ? (
+            <button
+              type="button"
+              className="btn soft"
+              onClick={() => void uploadWithoutRegister()}
+              disabled={busy}
+              data-testid="attach-quick-upload"
+            >
+              先存到「未归类」，不登记
+            </button>
+          ) : null}
           <button type="button" className="btn primary" onClick={() => void submit()} disabled={busy} data-testid="attach-submit">
             {busy ? "处理中…" : "下一步：预演归类"}
           </button>
