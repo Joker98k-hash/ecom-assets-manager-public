@@ -1,5 +1,5 @@
 {
-  "generated_at": "2026-12-10T08:30:44.863785Z",
+  "generated_at": "2026-12-22T07:13:20.113163Z",
   "scale": {
     "sku": 1000,
     "assets": 10000,
@@ -9,74 +9,74 @@
   },
   "measurements": {
     "products_exact_sku": {
-      "p50_ms": 3.78,
-      "p95_ms": 9.27,
-      "max_ms": 9.27,
+      "p50_ms": 4.38,
+      "p95_ms": 14.78,
+      "max_ms": 14.78,
       "samples": 5
     },
     "products_name_search": {
-      "p50_ms": 3.9,
-      "p95_ms": 4.57,
-      "max_ms": 4.57,
+      "p50_ms": 4.94,
+      "p95_ms": 6.44,
+      "max_ms": 6.44,
       "samples": 5
     },
     "products_category_page": {
-      "p50_ms": 3.2,
-      "p95_ms": 4.41,
-      "max_ms": 4.41,
+      "p50_ms": 4.53,
+      "p95_ms": 6.22,
+      "max_ms": 6.22,
       "samples": 5
     },
     "image_sets_by_sku": {
-      "p50_ms": 4.15,
-      "p95_ms": 16.58,
-      "max_ms": 16.58,
+      "p50_ms": 5.42,
+      "p95_ms": 19.48,
+      "max_ms": 19.48,
       "samples": 5
     },
     "image_sets_by_category": {
-      "p50_ms": 29.1,
-      "p95_ms": 34.02,
-      "max_ms": 34.02,
+      "p50_ms": 34.79,
+      "p95_ms": 41.24,
+      "max_ms": 41.24,
       "samples": 5
     },
     "image_sets_unassigned": {
-      "p50_ms": 33.81,
-      "p95_ms": 38.47,
-      "max_ms": 38.47,
+      "p50_ms": 41.11,
+      "p95_ms": 62.39,
+      "max_ms": 62.39,
       "samples": 5
     },
     "assets_by_category": {
-      "p50_ms": 53.54,
-      "p95_ms": 65.88,
-      "max_ms": 65.88,
+      "p50_ms": 74.63,
+      "p95_ms": 104.35,
+      "max_ms": 104.35,
       "samples": 5
     },
     "assets_deep_page": {
-      "p50_ms": 58.01,
-      "p95_ms": 58.74,
-      "max_ms": 58.74,
+      "p50_ms": 69.61,
+      "p95_ms": 73.22,
+      "max_ms": 73.22,
       "samples": 5
     },
     "assets_tags_and": {
-      "p50_ms": 48.42,
-      "p95_ms": 50.76,
-      "max_ms": 50.76,
+      "p50_ms": 58.58,
+      "p95_ms": 58.81,
+      "max_ms": 58.81,
       "samples": 5
     },
     "filters": {
-      "p50_ms": 14.4,
-      "p95_ms": 19.08,
-      "max_ms": 19.08,
+      "p50_ms": 19.54,
+      "p95_ms": 130.77,
+      "max_ms": 130.77,
       "samples": 5
     },
     "image_set_detail": {
-      "p50_ms": 3.55,
-      "p95_ms": 6.11,
-      "max_ms": 6.11,
+      "p50_ms": 5.99,
+      "p95_ms": 8.39,
+      "max_ms": 8.39,
       "samples": 5
     }
   },
-  "metadata_filter_p50_ms": 23.87,
-  "metadata_filter_p95_ms": 58.3,
+  "metadata_filter_p50_ms": 31.65,
+  "metadata_filter_p95_ms": 79.86,
   "thresholds": {
     "target_p95_ms": 500,
     "hard_limit_ms": 2000

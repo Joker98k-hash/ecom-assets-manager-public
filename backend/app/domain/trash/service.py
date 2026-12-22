@@ -303,7 +303,32 @@ def purge_trash_entries(
             continue
         if entity_type == "ap_module":
             module = session.get(ApModule, entity_id)
-            if module is None or module.removed_at is None:
+            if module is None:
+                # 旧版本删除素材组时留下的孤儿条目：模块行已不存在，只清掉这条回收站记录
+                entry = (
+                    session.query(TrashEntry)
+                    .filter(TrashEntry.entity_type == "ap_module", TrashEntry.entity_id == entity_id)
+                    .first()
+                )
+                if entry is None:
+                    skipped.append(
+                        {
+                            "entity_type": entity_type,
+                            "entity_id": entity_id,
+                            "code": "MODULE_NOT_IN_TRASH",
+                            "message": "A+ 模块不存在或未在回收站",
+                        }
+                    )
+                    continue
+                snapshot = json_loads(entry.snapshot_json, {}) or {}
+                title = (snapshot.get("module") or {}).get("title") or entity_id[:8]
+                session.delete(entry)
+                session.flush()
+                deleted.append(
+                    {"entity_type": "ap_module", "entity_id": entity_id, "title": title, "items": 0, "orphan": True}
+                )
+                continue
+            if module.removed_at is None:
                 skipped.append(
                     {
                         "entity_type": entity_type,
@@ -336,6 +361,17 @@ def purge_trash_entries(
             )
             continue
         item = session.get(ImageSetItem, entity_id)
+        if item is None:
+            entry = (
+                session.query(TrashEntry)
+                .filter(TrashEntry.entity_type == "item", TrashEntry.entity_id == entity_id)
+                .first()
+            )
+            if entry is not None:
+                session.delete(entry)
+                session.flush()
+                deleted.append({"entity_type": "item", "entity_id": entity_id, "orphan": True})
+                continue
         if item is None or item.removed_at is None:
             skipped.append(
                 {

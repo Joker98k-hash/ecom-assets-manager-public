@@ -875,3 +875,34 @@ ruff：All checks passed
       npm run build     → ✓ built
 E2E：npm run test:e2e -- workspace.spec.ts → 5 passed（新增参考图快速上传用例）
 ```
+
+## 32. 回收站孤儿 A+ 模块条目（v0.3.5）
+
+### 32.1 现象与根因
+
+用户正式库回收站有 8 条 A+ 模块，点永久删除无效。
+
+- 8 条 `trash_entries(entity_type='ap_module')` 的 `entity_id` 在 `ap_modules` 中已不存在；
+- 它们的快照 `context.set_id` 指向的素材组也已不存在；
+- 根因：v0.3.1 的 `apply_delete_set` 只删了组内图片的回收站条目（entity_type='item'），**没删 A+ 模块的回收站条目**；
+  模块行随组硬删后，回收站条目成了孤儿。purge 只接受「模块存在且 removed_at 非空」，于是全部跳过。
+
+### 32.2 修复
+
+- `apply_delete_set`：删除素材组前，收集该组全部 A+ 模块 id（含已软删的）并删除对应 `trash_entries`。
+- `purge_trash_entries`：当 `ap_module` 行已不存在但回收站条目还在时，允许只删除该条目（返回 `orphan: true`）；
+  `item` 同样处理。
+- 新增 `scripts/repair_orphan_trash.py`：按数据目录清理历史遗留的孤儿条目（只删条目，不动模块/素材）。
+
+### 32.3 正式库处理
+
+- 先复制正式库到隔离目录验证：8 条孤儿删除，8 个模块 / 25 条组内图片不变；
+- 停止应用 → 备份 `app.sqlite3.bak-20261222-151152-orphan-clean` → 执行清理 → 复核：
+  回收站 0 条，ap_modules=8，image_set_items=25，image_sets=1。
+
+### 32.4 实测
+
+```
+后端：uv run --frozen pytest -q → 197 passed, 0 failed（新增 2 个回归用例）
+ruff：All checks passed
+```

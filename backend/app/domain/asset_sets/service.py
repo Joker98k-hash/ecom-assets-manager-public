@@ -2051,6 +2051,14 @@ def apply_delete_set(session: Session, payload: dict[str, Any], preconditions: d
     session.query(ImageSetItem).filter(ImageSetItem.image_set_id == image_set.id).delete(
         synchronize_session=False
     )
+    module_ids = list(
+        session.execute(select(ApModule.id).where(ApModule.image_set_id == image_set.id)).scalars().all()
+    )
+    if module_ids:
+        # 组内已在回收站的 A+ 模块会随组一起硬删，对应的回收站条目必须同步清掉，否则成为孤儿记录
+        session.query(TrashEntry).filter(
+            TrashEntry.entity_type == "ap_module", TrashEntry.entity_id.in_(module_ids)
+        ).delete(synchronize_session=False)
     session.query(ApModule).filter(ApModule.image_set_id == image_set.id).delete(
         synchronize_session=False
     )
